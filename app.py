@@ -11,24 +11,24 @@ st.set_page_config(
 )
 
 # India Post Official Brand Palette:
-# Crimson Red: #CE2029 | Deep Maroon: #9E141B | Golden Yellow: #FFCC00 | Soft Cream: #FFFDF5 | Pure White: #FFFFFF
+# Crimson Red: #CE2029 | Deep Maroon: #9E141B | Golden Yellow: #FFCC00 | Warm Cream: #FAF6EE | Pure White: #FFFFFF
 st.markdown(
     """
     <style>
-        /* Main App Background */
+        /* Outer Page Canvas */
         .stApp {
-            background-color: #FFFFFF;
+            background: linear-gradient(180deg, #FAF6EE 0%, #F4EFE4 100%);
             color: #1F1F1F;
         }
 
         /* Top India Post Header Banner */
         .indiapost-banner {
-            background: linear-gradient(135deg, #CE2029 0%, #A8141C 100%);
+            background: linear-gradient(135deg, #CE2029 0%, #9E141B 100%);
             border-bottom: 5px solid #FFCC00;
             border-radius: 10px;
             padding: 18px 24px;
             margin-bottom: 18px;
-            box-shadow: 0 4px 12px rgba(206, 32, 41, 0.18);
+            box-shadow: 0 4px 14px rgba(206, 32, 41, 0.20);
             display: flex;
             align-items: center;
             justify-content: space-between;
@@ -56,26 +56,40 @@ st.markdown(
             text-transform: uppercase;
             letter-spacing: 0.5px;
             border: 1px solid #FFFFFF;
+            text-align: right;
+            line-height: 1.4;
         }
 
-        /* Tabs Styling */
+        /* Tabs Bar Styling */
         .stTabs [data-baseweb="tab-list"] {
             gap: 8px;
-            border-bottom: 2px solid #FFCC00;
-            padding-bottom: 4px;
+            border-bottom: none;
+            padding-bottom: 0px;
+            margin-bottom: 0px;
         }
         .stTabs [data-baseweb="tab"] {
             background-color: #FFF8E7;
-            border: 1px solid #FFCC00;
-            border-radius: 6px 6px 0 0;
+            border: 2px solid #FFCC00;
+            border-bottom: none;
+            border-radius: 8px 8px 0 0;
             color: #9E141B;
             font-weight: 700;
-            padding: 8px 18px;
+            padding: 10px 22px;
         }
         .stTabs [aria-selected="true"] {
             background-color: #CE2029 !important;
             color: #FFFFFF !important;
             border-color: #CE2029 !important;
+        }
+
+        /* Background Panel Card for Both Postage Calculator & Admin Panel */
+        .stTabs [data-baseweb="tab-panel"] {
+            background: linear-gradient(180deg, #FFFFFF 0%, #FFFDF7 100%);
+            border: 2px solid #FFCC00;
+            border-top: 4px solid #CE2029;
+            border-radius: 0 10px 10px 10px;
+            padding: 24px 26px 28px 26px;
+            box-shadow: 0 6px 18px rgba(158, 20, 27, 0.08);
         }
 
         /* Input Labels */
@@ -127,6 +141,7 @@ st.markdown(
         [data-testid="stDataFrame"] {
             border: 2px solid #FFCC00;
             border-radius: 8px;
+            background-color: #FFFFFF;
         }
     </style>
     """,
@@ -207,14 +222,15 @@ st.markdown(
     """
     <div class="indiapost-banner">
         <div>
-            <h1>INDIA POST — International Mails Tariff Portal</h1>
-            <p>Dak Ghar Niryat Kendra • Live Postage, Service Availability & Delay Watchlist</p>
+            <h1>📮 भारतीय डाक | INDIA POST — International Mails Tariff Portal</h1>
+            <p>Dak Ghar Niryat Kendra • Live Postage (Incl. 18% GST), Service Availability & Delay Watchlist</p>
         </div>
-        <div class="indiapost-badge" style="text-align: right; line-height: 1.4;">
+        <div class="indiapost-badge">
             International Business Centre,<br>
             O/o The Director<br>
             Foreign Post,<br>
-            Chennai 600001</div>
+            Chennai 600001
+        </div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -257,7 +273,7 @@ with tab_calc:
             st.markdown(
                 f"""
                 <div style="background-color:#FCE8E6; border:2px solid #CE2029; border-left:8px solid #CE2029;
-                            padding:12px 16px; border-radius:6px; margin:10px 0; color:#8B0000; font-weight:600;">
+                            padding:12px 16px; border-radius:6px; margin:12px 0; color:#8B0000; font-weight:600;">
                     ⚠️ <strong>DELAY IN DELIVERY ALERT ({selected_country.upper()})</strong> —
                     <strong>Category:</strong> {cat} | <strong>Reason:</strong> {reason}{day_txt}
                 </div>
@@ -268,7 +284,7 @@ with tab_calc:
         st.markdown(
             f"""
             <div style="background-color:#FFFDF0; border:1px solid #FFCC00; border-left:8px solid #FFCC00;
-                        padding:10px 16px; border-radius:6px; margin:10px 0; color:#5C4500; font-weight:600;">
+                        padding:10px 16px; border-radius:6px; margin:12px 0; color:#5C4500; font-weight:600;">
                 ✅ <strong>NO DELAY ALERT:</strong> Normal transit schedule active for <strong>{selected_country}</strong>.
             </div>
             """,
@@ -370,7 +386,7 @@ with tab_admin:
         st.session_state.admin_authenticated = False
 
     if not st.session_state.admin_authenticated:
-        pwd = st.text_input("Enter Supervisor Password", type="password", placeholder="Default: indiapost123")
+        pwd = st.text_input("Enter Supervisor Password", type="password", placeholder="Enter password")
         if st.button("Unlock Admin Panel"):
             if pwd == ADMIN_PASSWORD:
                 st.session_state.admin_authenticated = True

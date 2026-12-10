@@ -210,7 +210,11 @@ st.markdown(
             <h1>INDIA POST — International Mails Tariff Portal</h1>
             <p>Dak Ghar Niryat Kendra • Live Postage, Service Availability & Delay Watchlist</p>
         </div>
-        <div class="indiapost-badge">International Business Centre, O/o The Director, Foreign Post, Chennai - 600 001.</div>
+        <div class="indiapost-badge" style="text-align: right; line-height: 1.4;">
+            International Business Centre,<br>
+            O/o The Director<br>
+            Foreign Post,<br>
+            Chennai 600001</div>
     </div>
     """,
     unsafe_allow_html=True,

@@ -149,6 +149,15 @@ st.markdown(
             border-radius: 8px;
             background-color: #FFFFFF;
         }
+
+        /* Compact Modal Dialog Styling */
+        div[data-testid="stDialog"] div[role="dialog"] {
+            max-width: 440px !important;
+            border: 2px solid #CE2029 !important;
+            border-top: 5px solid #FFCC00 !important;
+            border-radius: 10px !important;
+            padding: 14px 18px !important;
+        }
     </style>
     """,
     unsafe_allow_html=True,
@@ -217,60 +226,56 @@ def save_delays_to_excel(file_path, updated_delay_df):
 
 
 # =========================================================
-# SEPARATE POP-UP DIALOGS FOR SUSPENSION & UNUSUAL DELIVERY
+# COMPACT SEPARATE POP-UP DIALOGS:
+# 1) NO SERVICE AVAILABLE FOR ANY CATEGORY
+# 2) DELAY IN DELIVERY
 # =========================================================
-@st.dialog("🚫 SERVICE SUSPENSION NOTICE", width="large")
-def show_suspension_popup(country_name, suspended_services):
+@st.dialog("🚫 Service Not Available", width="small")
+def show_unavailable_popup(country_name, unavailable_services):
+    items_html = "".join(
+        f"<li style='margin:3px 0;'><strong>{svc}</strong></li>" for svc in unavailable_services
+    )
     st.markdown(
         f"""
-        <div style="background-color:#FCE8E6; border:2px solid #CE2029; border-left:8px solid #CE2029;
-                    padding:14px 18px; border-radius:8px; color:#8B0000; margin-bottom:12px;">
-            <h4 style="margin:0 0 6px 0; color:#CE2029;">Destination: {country_name.upper()}</h4>
-            <p style="margin:0; font-weight:600;">
-                The following international mail service(s) are currently <strong>SUSPENDED / NOT AVAILABLE</strong>
-                for booking to <strong>{country_name}</strong>:
-            </p>
+        <div style="background-color:#FCE8E6; border:1.5px solid #CE2029; border-left:5px solid #CE2029;
+                    padding:10px 14px; border-radius:6px; color:#8B0000; font-size:0.9rem; margin-bottom:10px;">
+            <div style="font-weight:800; color:#CE2029; margin-bottom:4px;">Destination: {country_name}</div>
+            <div>No service available for the following category(s):</div>
+            <ul style="margin:6px 0 2px 18px; padding:0;">{items_html}</ul>
         </div>
         """,
         unsafe_allow_html=True,
     )
-    for svc_name in suspended_services:
-        st.markdown(f"- ❌ **{svc_name}** — *Booking Suspended / Not Available*")
-
-    st.info("Please advise the customer and select an active alternative service if available.")
-    if st.button("Acknowledge & Continue", key="ack_suspension_btn"):
-        st.session_state.pending_suspension_popup = False
+    if st.button("OK", key="ack_unavail_btn", use_container_width=True):
+        st.session_state.pending_unavail_popup = False
         st.rerun()
 
 
-@st.dialog("⚠️ UNUSUAL DELIVERY / TRANSIT DELAY ALERT", width="large")
+@st.dialog("⚠️ Delay in Delivery Alert", width="small")
 def show_delay_popup(country_name, delay_records):
-    st.markdown(
-        f"""
-        <div style="background-color:#FFFDF0; border:2px solid #FFCC00; border-left:8px solid #CE2029;
-                    padding:14px 18px; border-radius:8px; color:#5C4500; margin-bottom:12px;">
-            <h4 style="margin:0 0 6px 0; color:#9E141B;">Destination: {country_name.upper()}</h4>
-            <p style="margin:0; font-weight:600;">
-                Delivery service to <strong>{country_name}</strong> is currently experiencing
-                <strong>UNUSUAL TRANSIT CONDITIONS / DELAY IN DELIVERY</strong>:
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    rows_html = ""
     for _, d_row in delay_records.iterrows():
         cat = d_row["Affected Product / Category ▼"]
         reason = d_row["Reason / Operational Remarks"]
         days = d_row["Est. Delay (Days)"]
-        day_txt = f"**Estimated Delay:** ~{int(days)} days" if pd.notna(days) else "**Estimated Delay:** Variable"
-        reason_txt = reason if pd.notna(reason) and str(reason).strip() != "" else "Operational / routing disruption"
-        st.markdown(
-            f"- ⏳ **Category:** `{cat}`  \n"
-            f"  **Reason:** {reason_txt} | {day_txt}"
+        reason_txt = reason if pd.notna(reason) and str(reason).strip() != "" else "Operational transit delay"
+        day_txt = f" (~{int(days)} days)" if pd.notna(days) else ""
+        rows_html += (
+            f"<li style='margin:4px 0;'><strong>{cat}:</strong> {reason_txt}{day_txt}</li>"
         )
 
-    st.warning("Inform the sender about expected transit delays prior to booking.")
-    if st.button("Acknowledge Delay Notice", key="ack_delay_btn"):
+    st.markdown(
+        f"""
+        <div style="background-color:#FFFDF0; border:1.5px solid #FFCC00; border-left:5px solid #CE2029;
+                    padding:10px 14px; border-radius:6px; color:#5C4500; font-size:0.9rem; margin-bottom:10px;">
+            <div style="font-weight:800; color:#9E141B; margin-bottom:4px;">Destination: {country_name}</div>
+            <div>Delay in delivery reported for:</div>
+            <ul style="margin:6px 0 2px 18px; padding:0;">{rows_html}</ul>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button("OK", key="ack_delay_btn", use_container_width=True):
         st.session_state.pending_delay_popup = False
         st.rerun()
 
@@ -287,8 +292,8 @@ st.markdown(
     """
     <div class="indiapost-banner">
         <div>
-            <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
-            <p>Dak Ghar Niryat Kendra • Live Postage, Service Availability & Delay Watchlist</p>
+            <h1>📮INDIA POST — International Mails Tariff Portal</h1>
+            <p>Dak Ghar Niryat Kendra • Live Postage  Service Availability & Delay Watchlist</p>
         </div>
         <div class="indiapost-badge">
             International Business Centre,<br>
@@ -362,43 +367,36 @@ with tab_calc:
         },
     ]
 
-    # Identify suspended services & active delays for selected country
-    suspended_list = [svc["name"] for svc in services if str(svc["avail"]).strip() != "Yes"]
+    # Categories where service is NOT available (Master status != "Yes" OR Max Kg == 0)
+    unavailable_list = [
+        svc["name"]
+        for svc in services
+        if str(svc["avail"]).strip() != "Yes" or (pd.isna(svc["max_kg"]) or svc["max_kg"] <= 0)
+    ]
+
+    # Active delays for selected destination
     active_delays = df_delay[
         (df_delay["Country / Destination ▼"] == selected_country)
         & (df_delay["Delay Status ▼"] == "Active Delay")
     ]
 
-    # Trigger separate pop-ups once whenever the user selects a country with suspensions or unusual delivery delays
     if "last_alerted_country" not in st.session_state:
         st.session_state.last_alerted_country = None
-        st.session_state.pending_suspension_popup = False
+        st.session_state.pending_unavail_popup = False
         st.session_state.pending_delay_popup = False
 
     if st.session_state.last_alerted_country != selected_country:
         st.session_state.last_alerted_country = selected_country
-        st.session_state.pending_suspension_popup = len(suspended_list) > 0
+        st.session_state.pending_unavail_popup = len(unavailable_list) > 0
         st.session_state.pending_delay_popup = not active_delays.empty
 
-    # Show Suspension Pop-up first; once acknowledged, show Unusual Delivery Pop-up separately
-    if st.session_state.pending_suspension_popup and suspended_list:
-        show_suspension_popup(selected_country, suspended_list)
+    # Trigger compact pop-up ONLY if there is No Service Available or Delay in Delivery
+    if st.session_state.pending_unavail_popup and unavailable_list:
+        show_unavailable_popup(selected_country, unavailable_list)
     elif st.session_state.pending_delay_popup and not active_delays.empty:
         show_delay_popup(selected_country, active_delays)
 
-    # Persistent inline alert banners + quick re-open buttons on the main screen
-    if suspended_list:
-        st.markdown(
-            f"""
-            <div style="background-color:#FCE8E6; border:2px solid #CE2029; border-left:8px solid #CE2029;
-                        padding:10px 16px; border-radius:6px; margin:8px 0; color:#8B0000; font-weight:600;">
-                🚫 <strong>SERVICE SUSPENSION NOTICE ({selected_country.upper()}):</strong>
-                Suspended Categories — <strong>{", ".join(suspended_list)}</strong>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
+    # Inline status banner
     if not active_delays.empty:
         for _, d_row in active_delays.iterrows():
             cat = d_row["Affected Product / Category ▼"]
@@ -407,21 +405,20 @@ with tab_calc:
             day_txt = f" (~{int(days)} days)" if pd.notna(days) else ""
             st.markdown(
                 f"""
-                <div style="background-color:#FFF8E7; border:2px solid #CE2029; border-left:8px solid #FFCC00;
-                            padding:10px 16px; border-radius:6px; margin:8px 0; color:#8B0000; font-weight:600;">
-                    ⚠️ <strong>UNUSUAL DELIVERY / DELAY ALERT ({selected_country.upper()})</strong> —
+                <div style="background-color:#FCE8E6; border:2px solid #CE2029; border-left:8px solid #CE2029;
+                            padding:12px 16px; border-radius:6px; margin:12px 0; color:#8B0000; font-weight:600;">
+                    ⚠️ <strong>DELAY IN DELIVERY ALERT ({selected_country.upper()})</strong> —
                     <strong>Category:</strong> {cat} | <strong>Reason:</strong> {reason}{day_txt}
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
-
-    if not suspended_list and active_delays.empty:
+    else:
         st.markdown(
             f"""
             <div style="background-color:#FFFDF0; border:1px solid #FFCC00; border-left:8px solid #FFCC00;
-                        padding:10px 16px; border-radius:6px; margin:10px 0; color:#5C4500; font-weight:600;">
-                ✅ <strong>NORMAL SERVICE:</strong> All listed services are active with normal transit schedule for <strong>{selected_country}</strong>.
+                        padding:10px 16px; border-radius:6px; margin:12px 0; color:#5C4500; font-weight:600;">
+                ✅ <strong>NO DELAY ALERT:</strong> Normal transit schedule active for <strong>{selected_country}</strong>.
             </div>
             """,
             unsafe_allow_html=True,
@@ -607,28 +604,3 @@ with tab_admin:
                 col_mer: st.column_config.SelectboxColumn("EMS Merchandise", options=["Yes", "No"], required=True),
                 col_ap: st.column_config.SelectboxColumn("Air Parcel", options=["Yes", "No"], required=True),
                 col_itps: st.column_config.SelectboxColumn("ITPS Packet", options=["Yes", "No"], required=True),
-            },
-            key="avail_editor",
-        )
-
-        if st.button("💾 Save Service Availability Changes"):
-            full_avail = df_avail.copy()
-            for _, erow in edited_avail.iterrows():
-                mask = full_avail[col_country] == erow[col_country]
-                full_avail.loc[mask, col_doc] = erow[col_doc]
-                full_avail.loc[mask, col_mer] = erow[col_mer]
-                full_avail.loc[mask, col_ap] = erow[col_ap]
-                full_avail.loc[mask, col_itps] = erow[col_itps]
-            save_availability_to_excel(EXCEL_FILE, full_avail)
-            st.session_state.last_alerted_country = None
-            st.success("Service Availability Master updated!")
-            st.rerun()
-
-        st.divider()
-        with open(EXCEL_FILE, "rb") as f_excel:
-            st.download_button(
-                label="📥 Download Updated Master Excel (.xlsx)",
-                data=f_excel,
-                file_name=EXCEL_FILE,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )

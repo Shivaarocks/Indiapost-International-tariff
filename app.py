@@ -225,11 +225,6 @@ def save_delays_to_excel(file_path, updated_delay_df):
     wb.save(file_path)
 
 
-# =========================================================
-# COMPACT SEPARATE POP-UP DIALOGS:
-# 1) NO SERVICE AVAILABLE FOR ANY CATEGORY
-# 2) DELAY IN DELIVERY
-# =========================================================
 @st.dialog("🚫 Service Not Available", width="small")
 def show_unavailable_popup(country_name, unavailable_services):
     items_html = "".join(
@@ -367,14 +362,12 @@ with tab_calc:
         },
     ]
 
-    # Categories where service is NOT available (Master status != "Yes" OR Max Kg == 0)
     unavailable_list = [
         svc["name"]
         for svc in services
         if str(svc["avail"]).strip() != "Yes" or (pd.isna(svc["max_kg"]) or svc["max_kg"] <= 0)
     ]
 
-    # Active delays for selected destination
     active_delays = df_delay[
         (df_delay["Country / Destination ▼"] == selected_country)
         & (df_delay["Delay Status ▼"] == "Active Delay")
@@ -390,13 +383,11 @@ with tab_calc:
         st.session_state.pending_unavail_popup = len(unavailable_list) > 0
         st.session_state.pending_delay_popup = not active_delays.empty
 
-    # Trigger compact pop-up ONLY if there is No Service Available or Delay in Delivery
     if st.session_state.pending_unavail_popup and unavailable_list:
         show_unavailable_popup(selected_country, unavailable_list)
     elif st.session_state.pending_delay_popup and not active_delays.empty:
         show_delay_popup(selected_country, active_delays)
 
-    # Inline status banner
     if not active_delays.empty:
         for _, d_row in active_delays.iterrows():
             cat = d_row["Affected Product / Category ▼"]
@@ -464,143 +455,4 @@ with tab_calc:
                 "Weight Check": wt_txt,
                 "Max Weight": f"{int(svc['max_kg'])} Kg" if svc["max_kg"] > 0 else "—",
                 "Base Slab (Incl. GST)": f"₹ {svc['base']:,.2f}" if svc["max_kg"] > 0 else "—",
-                "Addl. Slab (Incl. GST)": f"₹ {svc['addl']:,.2f}" if svc["max_kg"] > 0 else "—",
-                "Final Postage (Incl. 18% GST)": postage_txt,
-            }
-        )
-
-    st.subheader("Calculated Postage & Service Status")
-    st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
-
-# =========================================================
-# TAB 2: SUPERVISOR ADMIN PANEL
-# =========================================================
-with tab_admin:
-    st.subheader("Supervisor Operational Controls")
-    if "admin_authenticated" not in st.session_state:
-        st.session_state.admin_authenticated = False
-
-    if not st.session_state.admin_authenticated:
-        pwd = st.text_input("Enter Supervisor Password", type="password", placeholder="Enter password")
-        if st.button("Unlock Admin Panel"):
-            if pwd == ADMIN_PASSWORD:
-                st.session_state.admin_authenticated = True
-                st.rerun()
-            else:
-                st.error("Incorrect password.")
-    else:
-        top_bar_l, top_bar_r = st.columns([3, 1])
-        with top_bar_l:
-            st.info("Authenticated as Supervisor. Changes saved below update the live calculator immediately.")
-        with top_bar_r:
-            if st.button("Lock Panel"):
-                st.session_state.admin_authenticated = False
-                st.rerun()
-
-        st.divider()
-
-        st.markdown("### 1. Manage Delay in Delivery Watchlist")
-        with st.form("add_delay_form", clear_on_submit=True):
-            f1, f2, f3, f4 = st.columns([1.8, 1.8, 2.2, 1])
-            with f1:
-                new_delay_country = st.selectbox("Destination Country", country_list)
-            with f2:
-                new_delay_cat = st.selectbox(
-                    "Affected Category",
-                    [
-                        "All Categories",
-                        "EMS Speed Post — Documents",
-                        "EMS Speed Post — Merchandise",
-                        "International Air Parcel",
-                        "International Tracked Packet (ITPS)",
-                    ],
-                )
-            with f3:
-                new_delay_reason = st.text_input("Reason / Operational Remarks", placeholder="e.g., Airspace / customs hold")
-            with f4:
-                new_delay_days = st.number_input("Est. Delay (Days)", min_value=1, max_value=90, value=7)
-
-            submitted_delay = st.form_submit_button("➕ Add Active Delay Alert")
-            if submitted_delay:
-                new_row = pd.DataFrame(
-                    [
-                        {
-                            "Sl. No.": len(df_delay) + 1,
-                            "Country / Destination ▼": new_delay_country,
-                            "Affected Product / Category ▼": new_delay_cat,
-                            "Delay Status ▼": "Active Delay",
-                            "Reason / Operational Remarks": new_delay_reason,
-                            "Est. Delay (Days)": new_delay_days,
-                        }
-                    ]
-                )
-                updated_delay_df = pd.concat([df_delay, new_row], ignore_index=True)
-                save_delays_to_excel(EXCEL_FILE, updated_delay_df)
-                st.session_state.last_alerted_country = None
-                st.success(f"Added Active Delay alert for {new_delay_country} ({new_delay_cat}).")
-                st.rerun()
-
-        st.markdown("**Current Watchlist Entries (Edit Status to 'Resolved' or delete rows directly, then click Save):**")
-        editable_delay_cols = [
-            "Country / Destination ▼",
-            "Affected Product / Category ▼",
-            "Delay Status ▼",
-            "Reason / Operational Remarks",
-            "Est. Delay (Days)",
-        ]
-        edited_delays = st.data_editor(
-            df_delay[editable_delay_cols],
-            num_rows="dynamic",
-            use_container_width=True,
-            column_config={
-                "Country / Destination ▼": st.column_config.SelectboxColumn("Country / Destination", options=country_list, required=True),
-                "Affected Product / Category ▼": st.column_config.SelectboxColumn(
-                    "Affected Category",
-                    options=[
-                        "All Categories",
-                        "EMS Speed Post — Documents",
-                        "EMS Speed Post — Merchandise",
-                        "International Air Parcel",
-                        "International Tracked Packet (ITPS)",
-                    ],
-                    required=True,
-                ),
-                "Delay Status ▼": st.column_config.SelectboxColumn("Delay Status", options=["Active Delay", "Resolved"], required=True),
-                "Est. Delay (Days)": st.column_config.NumberColumn("Est. Delay (Days)", min_value=1, max_value=90),
-            },
-            key="delay_editor",
-        )
-        if st.button("💾 Save Delay Watchlist Changes"):
-            save_delays_to_excel(EXCEL_FILE, edited_delays)
-            st.session_state.last_alerted_country = None
-            st.success("Delay in Delivery Watchlist saved!")
-            st.rerun()
-
-        st.divider()
-
-        st.markdown("### 2. Update Category-Wise Service Availability (`Yes` / `No`)")
-        search_cntry = st.text_input("Filter countries by name", placeholder="Type country name (e.g., France, Japan, United Arab Emirates)...")
-
-        avail_cols = list(df_avail.columns)
-        col_country = avail_cols[1]
-        col_doc = avail_cols[2]
-        col_mer = avail_cols[4]
-        col_ap = avail_cols[6]
-        col_itps = avail_cols[8]
-
-        display_avail = df_avail[[col_country, col_doc, col_mer, col_ap, col_itps]].copy()
-        if search_cntry.strip():
-            display_avail = display_avail[
-                display_avail[col_country].str.contains(search_cntry.strip(), case=False, na=False)
-            ]
-
-        edited_avail = st.data_editor(
-            display_avail,
-            use_container_width=True,
-            hide_index=True,
-            disabled=[col_country],
-            column_config={
-                col_doc: st.column_config.SelectboxColumn("EMS Documents", options=["Yes", "No"], required=True),
-                col_mer: st.column_config.SelectboxColumn("EMS Merchandise", options=["Yes", "No"], required=True),
-                col_ap: st.column_config.SelectboxColumn("Air Parcel", options=["Yes", "No"], required=True),
-                col_itps: st.column_config.SelectboxColumn("ITPS Packet", options=["Yes", "No"], required=True),
+                "Addl. Slab (Incl. GST)": f"₹ {svc['add

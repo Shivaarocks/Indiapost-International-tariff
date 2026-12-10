@@ -222,8 +222,8 @@ st.markdown(
     """
     <div class="indiapost-banner">
         <div>
-            <h1>📮 भारतीय डाक | INDIA POST — International Mails Tariff Portal</h1>
-            <p>Dak Ghar Niryat Kendra • Live Postage (Incl. 18% GST), Service Availability & Delay Watchlist</p>
+            <h1>📮INDIA POST — International Mails Tariff Portal</h1>
+            <p>Dak Ghar Niryat Kendra • Live Postage  Service Availability & Delay Watchlist</p>
         </div>
         <div class="indiapost-badge">
             International Business Centre,<br>

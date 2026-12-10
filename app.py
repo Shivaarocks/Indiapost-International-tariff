@@ -15,13 +15,10 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-        /* Outer Page Canvas */
         .stApp {
             background: linear-gradient(180deg, #FAF6EE 0%, #F4EFE4 100%);
             color: #1F1F1F;
         }
-
-        /* Top India Post Header Banner */
         .indiapost-banner {
             background: linear-gradient(135deg, #CE2029 0%, #9E141B 100%);
             border-bottom: 5px solid #FFCC00;
@@ -59,8 +56,6 @@ st.markdown(
             text-align: right;
             line-height: 1.4;
         }
-
-        /* Tabs Bar Styling */
         .stTabs [data-baseweb="tab-list"] {
             gap: 8px;
             border-bottom: none;
@@ -87,8 +82,6 @@ st.markdown(
             color: #FFFFFF !important;
             font-weight: 800 !important;
         }
-
-        /* Background Panel Card for Both Postage Calculator & Admin Panel */
         .stTabs [data-baseweb="tab-panel"] {
             background: linear-gradient(180deg, #FFFFFF 0%, #FFFDF7 100%);
             border: 2px solid #FFCC00;
@@ -97,14 +90,10 @@ st.markdown(
             padding: 24px 26px 28px 26px;
             box-shadow: 0 6px 18px rgba(158, 20, 27, 0.08);
         }
-
-        /* Input Labels */
         label, .stSelectbox label, .stNumberInput label, .stTextInput label {
             color: #9E141B !important;
             font-weight: 700 !important;
         }
-
-        /* Metric Card (Equivalent Weight) */
         [data-testid="stMetric"] {
             background-color: #FFFDF2;
             border: 2px solid #FFCC00;
@@ -120,8 +109,6 @@ st.markdown(
             color: #CE2029 !important;
             font-weight: 800 !important;
         }
-
-        /* Primary & Secondary Buttons */
         .stButton > button, .stFormSubmitButton > button, .stDownloadButton > button {
             background-color: #CE2029 !important;
             color: #FFFFFF !important;
@@ -135,22 +122,16 @@ st.markdown(
             color: #8B0000 !important;
             border-color: #CE2029 !important;
         }
-
-        /* Subheaders */
         h2, h3 {
             color: #CE2029 !important;
             border-left: 4px solid #FFCC00;
             padding-left: 10px;
         }
-
-        /* Table Container Border */
         [data-testid="stDataFrame"] {
             border: 2px solid #FFCC00;
             border-radius: 8px;
             background-color: #FFFFFF;
         }
-
-        /* Compact Modal Dialog Styling */
         div[data-testid="stDialog"] div[role="dialog"] {
             max-width: 440px !important;
             border: 2px solid #CE2029 !important;
@@ -164,7 +145,11 @@ st.markdown(
 )
 
 EXCEL_FILE = "India_Post_International_Tariff_Delay_Alert_Calculator-v9.xlsx"
-ADMIN_PASSWORD = st.secrets.get("ADMIN_PASSWORD", "indiapost123") if hasattr(st, "secrets") else "indiapost123"
+ADMIN_PASSWORD = (
+    st.secrets.get("ADMIN_PASSWORD", "indiapost123")
+    if hasattr(st, "secrets")
+    else "indiapost123"
+)
 
 
 def load_tariff_data(file_path):
@@ -220,7 +205,9 @@ def save_delays_to_excel(file_path, updated_delay_df):
         ws_delay.cell(r, 4).value = row.get("Delay Status ▼", "Active Delay") or "Active Delay"
         ws_delay.cell(r, 5).value = row.get("Reason / Operational Remarks", "")
         days_val = row.get("Est. Delay (Days)")
-        ws_delay.cell(r, 6).value = int(days_val) if pd.notna(days_val) and str(days_val).strip() != "" else None
+        ws_delay.cell(r, 6).value = (
+            int(days_val) if pd.notna(days_val) and str(days_val).strip() != "" else None
+        )
 
     wb.save(file_path)
 
@@ -228,7 +215,8 @@ def save_delays_to_excel(file_path, updated_delay_df):
 @st.dialog("🚫 Service Not Available", width="small")
 def show_unavailable_popup(country_name, unavailable_services):
     items_html = "".join(
-        f"<li style='margin:3px 0;'><strong>{svc}</strong></li>" for svc in unavailable_services
+        f"<li style='margin:3px 0;'><strong>{svc}</strong></li>"
+        for svc in unavailable_services
     )
     st.markdown(
         f"""
@@ -255,9 +243,7 @@ def show_delay_popup(country_name, delay_records):
         days = d_row["Est. Delay (Days)"]
         reason_txt = reason if pd.notna(reason) and str(reason).strip() != "" else "Operational transit delay"
         day_txt = f" (~{int(days)} days)" if pd.notna(days) else ""
-        rows_html += (
-            f"<li style='margin:4px 0;'><strong>{cat}:</strong> {reason_txt}{day_txt}</li>"
-        )
+        rows_html += f"<li style='margin:4px 0;'><strong>{cat}:</strong> {reason_txt}{day_txt}</li>"
 
     st.markdown(
         f"""
@@ -282,13 +268,12 @@ if not os.path.exists(EXCEL_FILE):
 df_countries, df_avail, df_delay = load_tariff_data(EXCEL_FILE)
 country_list = sorted(df_countries["Country_Name"].unique().tolist())
 
-# India Post Branded Header Banner
 st.markdown(
     """
     <div class="indiapost-banner">
         <div>
-            <h1>📮INDIA POST — International Mails Tariff Portal</h1>
-            <p>Dak Ghar Niryat Kendra • Live Postage  Service Availability & Delay Watchlist</p>
+            <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
+            <p>Dak Ghar Niryat Kendra • Live Postage, Service Availability & Delay Watchlist</p>
         </div>
         <div class="indiapost-badge">
             International Business Centre,<br>
@@ -309,7 +294,11 @@ tab_calc, tab_admin = st.tabs(["🧮 Postage Calculator", "🔐 Supervisor Admin
 with tab_calc:
     col1, col2, col3 = st.columns([2, 1.2, 1])
     with col1:
-        default_idx = country_list.index("United States of America") if "United States of America" in country_list else 0
+        default_idx = (
+            country_list.index("United States of America")
+            if "United States of America" in country_list
+            else 0
+        )
         selected_country = st.selectbox("1. Select Destination Country", country_list, index=default_idx)
 
     with col2:
@@ -403,56 +392,3 @@ with tab_calc:
                 </div>
                 """,
                 unsafe_allow_html=True,
-            )
-    else:
-        st.markdown(
-            f"""
-            <div style="background-color:#FFFDF0; border:1px solid #FFCC00; border-left:8px solid #FFCC00;
-                        padding:10px 16px; border-radius:6px; margin:12px 0; color:#5C4500; font-weight:600;">
-                ✅ <strong>NO DELAY ALERT:</strong> Normal transit schedule active for <strong>{selected_country}</strong>.
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    results = []
-    for svc in services:
-        is_active = str(svc["avail"]).strip() == "Yes"
-        max_g = int(svc["max_kg"] * 1000)
-
-        cat_delayed = not active_delays[
-            active_delays["Affected Product / Category ▼"].isin(["All Categories", svc["name"]])
-        ].empty
-
-        if not is_active:
-            status_txt = "Not Available / Suspended"
-            deliv_txt = "—"
-            wt_txt = "Service Inactive"
-            postage_txt = "Service Unavailable"
-        elif svc["max_kg"] == 0:
-            status_txt = "Available"
-            deliv_txt = "⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"
-            wt_txt = "No Tariff Defined"
-            postage_txt = "No Tariff Defined"
-        elif weight_gms > max_g:
-            status_txt = "Available"
-            deliv_txt = "⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"
-            wt_txt = f"Exceeds Max ({int(svc['max_kg'])} Kg)"
-            postage_txt = "Exceeds Max Weight"
-        else:
-            status_txt = "Available"
-            deliv_txt = "⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"
-            wt_txt = "Within Limit"
-            slabs = max(1, math.ceil(weight_gms / svc["slab_g"]))
-            total_postage = round(svc["base"] + (slabs - 1) * svc["addl"], 2)
-            postage_txt = f"₹ {total_postage:,.2f}"
-
-        results.append(
-            {
-                "Product / Service Category": svc["name"],
-                "Master Service Status": status_txt,
-                "Delivery Performance": deliv_txt,
-                "Weight Check": wt_txt,
-                "Max Weight": f"{int(svc['max_kg'])} Kg" if svc["max_kg"] > 0 else "—",
-                "Base Slab (Incl. GST)": f"₹ {svc['base']:,.2f}" if svc["max_kg"] > 0 else "—",
-                "Addl. Slab (Incl. GST)": f"₹ {svc['add

@@ -60,7 +60,7 @@ st.markdown(
             line-height: 1.4;
         }
 
-        /* Tabs Bar Styling */
+                /* Tabs Bar Styling */
         .stTabs [data-baseweb="tab-list"] {
             gap: 8px;
             border-bottom: none;
@@ -68,19 +68,26 @@ st.markdown(
             margin-bottom: 0px;
         }
         .stTabs [data-baseweb="tab"] {
-            background-color: #FFF8E7;
-            border: 2px solid #FFCC00;
-            border-bottom: none;
-            border-radius: 8px 8px 0 0;
-            color: #9E141B;
-            font-weight: 700;
-            padding: 10px 22px;
+            background-color: #FFCC00 !important;
+            border: 2px solid #CE2029 !important;
+            border-bottom: none !important;
+            border-radius: 8px 8px 0 0 !important;
+            padding: 10px 22px !important;
+        }
+        .stTabs [data-baseweb="tab"] p, .stTabs [data-baseweb="tab"] span {
+            color: #8B0000 !important;
+            font-weight: 800 !important;
+            font-size: 0.98rem !important;
         }
         .stTabs [aria-selected="true"] {
             background-color: #CE2029 !important;
-            color: #FFFFFF !important;
             border-color: #CE2029 !important;
         }
+        .stTabs [aria-selected="true"] p, .stTabs [aria-selected="true"] span {
+            color: #FFFFFF !important;
+            font-weight: 800 !important;
+        }
+
 
         /* Background Panel Card for Both Postage Calculator & Admin Panel */
         .stTabs [data-baseweb="tab-panel"] {

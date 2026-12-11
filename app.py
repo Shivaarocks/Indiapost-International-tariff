@@ -13,10 +13,10 @@ st.markdown(
         .stApp { background: linear-gradient(180deg, #FAF6EE 0%, #F4EFE4 100%); color: #1F1F1F; }
         .indiapost-banner {
             background: linear-gradient(135deg, #CE2029 0%, #9E141B 100%);
-            border-bottom: 4px solid #FFCC00; border-radius: 8px; padding: 12px 20px; margin-bottom: 16px;
+            border-bottom: 4px solid #FFCC00; border-radius: 8px; padding: 12px 20px; margin-bottom: 14px;
             box-shadow: 0 3px 10px rgba(206, 32, 41, 0.16);
         }
-        .indiapost-banner h1 { color: #FFFFFF !important; font-size: 1.45rem !important; margin: 0 !important; font-weight: 800 !important; letter-spacing: 0.2px; }
+        .indiapost-banner h1 { color: #FFFFFF !important; font-size: 1.35rem !important; margin: 0 !important; font-weight: 800 !important; letter-spacing: 0.2px; }
         .indiapost-footer {
             margin-top: 28px; padding: 12px 18px; border-top: 3px solid #FFCC00;
             background-color: #FFFDF5; border-radius: 8px; text-align: center;
@@ -25,7 +25,7 @@ st.markdown(
         }
         .login-card-header {
             background: linear-gradient(180deg, #FFFFFF 0%, #FFFDF5 100%); border: 2px solid #FFCC00;
-            border-top: 5px solid #CE2029; border-radius: 10px; padding: 18px 22px 12px 22px;
+            border-top: 5px solid #CE2029; border-radius: 10px; padding: 16px 20px 12px 20px;
             box-shadow: 0 6px 18px rgba(158, 20, 27, 0.08); margin-bottom: 14px;
         }
         .stTabs [data-baseweb="tab-list"] { gap: 8px; border-bottom: none; }
@@ -101,21 +101,20 @@ def render_footer():
     )
 
 
-st.markdown(
-    """
-    <div class="indiapost-banner">
-        <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
 if "authenticated_role" not in st.session_state:
     st.session_state.authenticated_role = None
 
 if st.session_state.authenticated_role not in ["Customer", "Booking Counter PA", "FPO User", "Supervisor"]:
     _, login_col, _ = st.columns([1.1, 1.5, 1.1])
     with login_col:
+        st.markdown(
+            """
+            <div class="indiapost-banner">
+                <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         st.markdown(
             '<div class="login-card-header"><h3 style="margin:0 0 6px 0;color:#CE2029;">🔐 Portal User Login</h3>'
             '<p style="margin:0;color:#5C4500;font-size:0.92rem;font-weight:600;">Select your user category to enter the portal.</p></div>',
@@ -137,8 +136,17 @@ if st.session_state.authenticated_role not in ["Customer", "Booking Counter PA",
                     st.rerun()
                 else:
                     st.error(f"Incorrect password for {selected_type}.")
-    render_footer()
+        render_footer()
     st.stop()
+
+st.markdown(
+    """
+    <div class="indiapost-banner">
+        <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 IPGX_SLABS = [
     0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0,

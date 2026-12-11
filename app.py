@@ -168,6 +168,167 @@ def save_routing_data(df_routing):
         json.dump(payload, f, indent=2)
 
 
+def generate_routing_excel(summary_df, full_routing_df, generated_ts):
+    """Generates formatted Excel workbook for all destinations routing directory & dashboard summary."""
+    buf = io.BytesIO()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "All Destinations Routing"
+
+    red_fill = PatternFill(start_color="CE2029", end_color="CE2029", fill_type="solid")
+    gold_fill = PatternFill(start_color="FFCC00", end_color="FFCC00", fill_type="solid")
+    cream_fill = PatternFill(start_color="FFFDF5", end_color="FFFDF5", fill_type="solid")
+    white_font = Font(color="FFFFFF", bold=True, size=11)
+    maroon_font = Font(color="8B0000", bold=True, size=10)
+    thin = Side(style="thin", color="D9C9A3")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    num_cols = len(full_routing_df.columns)
+    end_col_letter = openpyxl.utils.get_column_letter(num_cols)
+
+    ws.merge_cells(f"A1:{end_col_letter}1")
+    ws["A1"] = "INDIA POST — International Mail Routing & Airline Connectivity (All Destinations)"
+    ws["A1"].fill = red_fill
+    ws["A1"].font = Font(color="FFFFFF", bold=True, size=13)
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 26
+
+    ws.merge_cells(f"A2:{end_col_letter}2")
+    ws["A2"] = f"Total Destinations Covered: {len(full_routing_df)} | Ex-Chennai Airport (MAA) | Report Generated on: {generated_ts}"
+    ws["A2"].fill = gold_fill
+    ws["A2"].font = maroon_font
+    ws.row_dimensions[2].height = 20
+
+    # Summary Section
+    ws.merge_cells(f"A4:{end_col_letter}4")
+    ws["A4"] = "Routing Summary Dashboard (Leg-Wise & Direct Connectivity Breakdown)"
+    ws["A4"].fill = gold_fill
+    ws["A4"].font = maroon_font
+
+    sum_hdr_r = 5
+    for c_idx, col_name in enumerate(summary_df.columns, start=1):
+        cell = ws.cell(sum_hdr_r, c_idx, col_name)
+        cell.fill = red_fill
+        cell.font = white_font
+        cell.border = border
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for r_idx, row in enumerate(summary_df.itertuples(index=False), start=sum_hdr_r + 1):
+        for c_idx, val in enumerate(row, start=1):
+            cell = ws.cell(r_idx, c_idx, val)
+            cell.border = border
+            if r_idx % 2 == 1:
+                cell.fill = cream_fill
+            cell.alignment = Alignment(horizontal="center" if c_idx == 2 else "left", vertical="center")
+
+    # Full All-Destinations Routing Table
+    dir_title_r = sum_hdr_r + len(summary_df) + 2
+    ws.merge_cells(f"A{dir_title_r}:{end_col_letter}{dir_title_r}")
+    ws.cell(dir_title_r, 1, "Complete Destination-Wise Airline Routing Directory (All Destinations)").fill = gold_fill
+    ws.cell(dir_title_r, 1).font = maroon_font
+
+    dir_hdr_r = dir_title_r + 1
+    for c_idx, col_name in enumerate(full_routing_df.columns, start=1):
+        cell = ws.cell(dir_hdr_r, c_idx, col_name)
+        cell.fill = red_fill
+        cell.font = white_font
+        cell.border = border
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for r_idx, row in enumerate(full_routing_df.itertuples(index=False), start=dir_hdr_r + 1):
+        for c_idx, val in enumerate(row, start=1):
+            cell = ws.cell(r_idx, c_idx, str(val) if str(val).strip() else "—")
+            cell.border = border
+            if r_idx % 2 == 1:
+                cell.fill = cream_fill
+            cell.alignment = Alignment(horizontal="left" if c_idx in (1, 4, 5, 6) else "center", vertical="center")
+
+    footer_r = ws.max_row + 2
+    ws.cell(footer_r, 1, f"International Business Centre, O/o The Director, Foreign Post, Chennai 600001  |  Report Generated on: {generated_ts}").font = maroon_font
+
+    for col in ws.columns:
+        max_len = 0
+        col_letter = openpyxl.utils.get_column_letter(col[0].column)
+        for cell in col:
+            if cell.row not in (1, 2, 4, dir_title_r) and cell.value:
+                max_len = max(max_len, len(str(cell.value)))
+        ws.column_dimensions[col_letter].width = max(18, min(max_len + 4, 38))
+
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def generate_routing_pdf(summary_df, full_routing_df, generated_ts):
+    """Generates landscape A4 PDF report for all destinations routing directory & dashboard summary."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=22, rightMargin=22, topMargin=20, bottomMargin=20)
+    styles = getSampleStyleSheet()
+
+    title_style = ParagraphStyle("RTitle", parent=styles["Heading1"], fontSize=13.5, textColor=colors.HexColor("#CE2029"), spaceAfter=4)
+    sub_style = ParagraphStyle("RSub", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#5C4500"), spaceAfter=10)
+    sec_style = ParagraphStyle("RSec", parent=styles["Heading2"], fontSize=10.5, textColor=colors.HexColor("#9E141B"), spaceBefore=8, spaceAfter=5)
+    cell_style = ParagraphStyle("RCell", parent=styles["Normal"], fontSize=8, leading=10)
+    hdr_style = ParagraphStyle("RHdr", parent=styles["Normal"], fontSize=8, leading=10, textColor=colors.white, fontName="Helvetica-Bold")
+    foot_style = ParagraphStyle("RFoot", parent=styles["Normal"], fontSize=8.5, textColor=colors.HexColor("#8B0000"), alignment=1, spaceBefore=12)
+
+    story = [
+        Paragraph("INDIA POST — International Mail Routing & Airline Connectivity (All Destinations)", title_style),
+        Paragraph(
+            f"<b>Total Destinations:</b> {len(full_routing_df)} &nbsp;|&nbsp; <b>Origin Hub:</b> Foreign Post Office, Chennai (MAA) &nbsp;|&nbsp; "
+            f"<b>Report Generated on:</b> {generated_ts}",
+            sub_style,
+        ),
+        Paragraph("Routing Summary Dashboard (Leg-Wise & Direct Connectivity Breakdown)", sec_style),
+    ]
+
+    avail_w = landscape(A4)[0] - 44
+
+    # Summary Table
+    sum_data = [[Paragraph(str(c), hdr_style) for c in summary_df.columns]]
+    for row in summary_df.itertuples(index=False):
+        sum_data.append([Paragraph(str(v), cell_style) for v in row])
+    sum_tbl = Table(sum_data, colWidths=[avail_w * 0.42, avail_w * 0.16, avail_w * 0.42], repeatRows=1)
+    sum_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#CE2029")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFFDF5")]),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D9C9A3")),
+        ("LINEABOVE", (0, 0), (-1, 0), 2, colors.HexColor("#FFCC00")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(sum_tbl)
+    story.append(Spacer(1, 10))
+    story.append(Paragraph("Complete Destination-Wise Airline Routing Directory (All Destinations)", sec_style))
+
+    # Full Routing Table
+    dir_data = [[Paragraph(str(c), hdr_style) for c in full_routing_df.columns]]
+    for row in full_routing_df.itertuples(index=False):
+        dir_data.append([Paragraph(str(v) if str(v).strip() else "—", cell_style) for v in row])
+    dir_widths = [avail_w * 0.17, avail_w * 0.16, avail_w * 0.17, avail_w * 0.18, avail_w * 0.18, avail_w * 0.14]
+    dir_tbl = Table(dir_data, colWidths=dir_widths, repeatRows=1)
+    dir_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#CE2029")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFFDF5")]),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D9C9A3")),
+        ("LINEABOVE", (0, 0), (-1, 0), 2, colors.HexColor("#FFCC00")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(dir_tbl)
+    story.append(
+        Paragraph(
+            f"International Business Centre, O/o The Director, Foreign Post, Chennai 600001 &nbsp;|&nbsp; Report Generated on: {generated_ts}",
+            foot_style,
+        )
+    )
+    doc.build(story)
+    buf.seek(0)
+    return buf.getvalue()
+
+
 def render_footer():
     st.markdown(
         '<div class="indiapost-footer">International Business Centre, O/o The Director, Foreign Post, Chennai 600001</div>',
@@ -747,7 +908,35 @@ if is_fpo:
                 "Operational Description": "All destinations operating on LEG 1 + LEG 2 airline connections",
             },
         ]
-        st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+        summary_df = pd.DataFrame(summary_rows)
+        st.dataframe(summary_df, use_container_width=True, hide_index=True)
+
+        # Download Routing Report for All Destinations (Excel & PDF)
+        route_ts = get_ist_timestamp()
+        route_excel_bytes = generate_routing_excel(summary_df, routing_df, route_ts)
+        rdl1, rdl2, _ = st.columns([1.5, 1.5, 2.0])
+        with rdl1:
+            st.download_button(
+                label="📥 Download All Destinations Routing (Excel)",
+                data=route_excel_bytes,
+                file_name="India_Post_All_Destinations_Routing.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="fpo_dl_routing_excel",
+            )
+        with rdl2:
+            if HAS_REPORTLAB:
+                route_pdf_bytes = generate_routing_pdf(summary_df, routing_df, route_ts)
+                st.download_button(
+                    label="📄 Download All Destinations Routing (PDF)",
+                    data=route_pdf_bytes,
+                    file_name="India_Post_All_Destinations_Routing.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    key="fpo_dl_routing_pdf",
+                )
+            else:
+                st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
 
         st.divider()
         st.markdown("#### 🗺️ Destination-Wise Airline Routing Directory (LEG 1 & LEG 2)")

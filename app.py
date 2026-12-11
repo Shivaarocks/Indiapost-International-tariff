@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import math
@@ -6,10 +7,15 @@ import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 import streamlit as st
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, landscape
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+try:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    HAS_REPORTLAB = True
+except ImportError:
+    HAS_REPORTLAB = False
 
 st.set_page_config(page_title="India Post | International Tariff & Delay Alert Portal", page_icon="📮", layout="wide")
 
@@ -69,6 +75,11 @@ st.markdown(
 
 EXCEL_FILE = "India_Post_International_Tariff_Delay_Alert_Calculator-v9.xlsx"
 IPGX_CONFIG_FILE = "ipgx_config.json"
+
+
+def get_ist_timestamp():
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    return datetime.now(ist_tz).strftime("%d-%b-%Y %I:%M:%S %p IST")
 
 
 def get_secret(key, fallback):
@@ -218,7 +229,7 @@ def build_comparison(country_name, services, fuel_pct):
     return pd.DataFrame(rows)
 
 
-def generate_tariff_excel(country_name, weight_gms, fuel_pct, tariff_df, comp_df):
+def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generated_ts):
     buf = io.BytesIO()
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -232,15 +243,18 @@ def generate_tariff_excel(country_name, weight_gms, fuel_pct, tariff_df, comp_df
     thin = Side(style="thin", color="D9C9A3")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-    ws.merge_cells("A1:H1")
+    num_cols = max(len(tariff_df.columns), len(comp_df.columns) if comp_df is not None else 3)
+    end_col_letter = openpyxl.utils.get_column_letter(num_cols)
+
+    ws.merge_cells(f"A1:{end_col_letter}1")
     ws["A1"] = f"INDIA POST — International Mails Tariff Quote ({country_name})"
     ws["A1"].fill = red_fill
     ws["A1"].font = Font(color="FFFFFF", bold=True, size=13)
     ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
     ws.row_dimensions[1].height = 26
 
-    ws.merge_cells("A2:H2")
-    ws["A2"] = f"Destination: {country_name} | Weight: {weight_gms} g ({weight_gms/1000:.3f} kg) | IPGX Fuel Surcharge: {fuel_pct:.1f}% | All Rates Incl. 18% GST"
+    ws.merge_cells(f"A2:{end_col_letter}2")
+    ws["A2"] = f"Destination: {country_name} | Weight: {weight_gms} g ({weight_gms/1000:.3f} kg) | All Rates Incl. 18% GST | Report Generated on: {generated_ts}"
     ws["A2"].fill = gold_fill
     ws["A2"].font = maroon_font
     ws.row_dimensions[2].height = 20
@@ -284,7 +298,7 @@ def generate_tariff_excel(country_name, weight_gms, fuel_pct, tariff_df, comp_df
                 cell.alignment = Alignment(horizontal="center", vertical="center")
 
     footer_r = ws.max_row + 2
-    ws.cell(footer_r, 1, "International Business Centre, O/o The Director, Foreign Post, Chennai 600001").font = maroon_font
+    ws.cell(footer_r, 1, f"International Business Centre, O/o The Director, Foreign Post, Chennai 600001  |  Report Generated on: {generated_ts}").font = maroon_font
 
     for col in ws.columns:
         max_len = 0
@@ -299,7 +313,7 @@ def generate_tariff_excel(country_name, weight_gms, fuel_pct, tariff_df, comp_df
     return buf.getvalue()
 
 
-def generate_tariff_pdf(country_name, weight_gms, fuel_pct, tariff_df, comp_df):
+def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_ts):
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=22, bottomMargin=22)
     styles = getSampleStyleSheet()
@@ -315,7 +329,7 @@ def generate_tariff_pdf(country_name, weight_gms, fuel_pct, tariff_df, comp_df):
         Paragraph(f"INDIA POST — International Mails Tariff Quote ({country_name})", title_style),
         Paragraph(
             f"<b>Destination:</b> {country_name} &nbsp;|&nbsp; <b>Weight:</b> {weight_gms} g ({weight_gms/1000:.3f} kg) &nbsp;|&nbsp; "
-            f"<b>IPGX Fuel Surcharge:</b> {fuel_pct:.1f}% &nbsp;|&nbsp; All tariffs inclusive of 18% GST",
+            f"All tariffs inclusive of 18% GST &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}",
             sub_style,
         ),
     ]
@@ -347,7 +361,12 @@ def generate_tariff_pdf(country_name, weight_gms, fuel_pct, tariff_df, comp_df):
         story.append(Paragraph(f"Service-Wise Rate Comparison Chart — {country_name} (Incl. 18% GST)", sec_style))
         story.append(df_to_rl_table(comp_df))
 
-    story.append(Paragraph("International Business Centre, O/o The Director, Foreign Post, Chennai 600001", foot_style))
+    story.append(
+        Paragraph(
+            f"International Business Centre, O/o The Director, Foreign Post, Chennai 600001 &nbsp;|&nbsp; Report Generated on: {generated_ts}",
+            foot_style,
+        )
+    )
     doc.build(story)
     buf.seek(0)
     return buf.getvalue()
@@ -558,10 +577,10 @@ with tab_calc:
         st.dataframe(full_df, use_container_width=True, hide_index=True)
         st.caption(f"Staff View ({role}) • Active IPGX Weekly Fuel Surcharge Applied: {fuel_pct:.1f}% (Configured by Supervisor).")
 
-    # Export Tariff Buttons (Excel & PDF)
+    # Export Tariff Buttons (Excel & PDF) with IST Date & Timestamp (No IPGX Fuel Surcharge % shown in exported reports)
+    generated_ts = get_ist_timestamp()
     safe_country = sel_country.replace(" ", "_")
-    excel_bytes = generate_tariff_excel(sel_country, wt_gms, fuel_pct, export_tariff_df, export_comp_df)
-    pdf_bytes = generate_tariff_pdf(sel_country, wt_gms, fuel_pct, export_tariff_df, export_comp_df)
+    excel_bytes = generate_tariff_excel(sel_country, wt_gms, export_tariff_df, export_comp_df, generated_ts)
 
     dl1, dl2, _ = st.columns([1.3, 1.3, 2.4])
     with dl1:
@@ -573,13 +592,17 @@ with tab_calc:
             use_container_width=True,
         )
     with dl2:
-        st.download_button(
-            label="📄 Download Tariff as PDF (.pdf)",
-            data=pdf_bytes,
-            file_name=f"India_Post_Tariff_{safe_country}_{wt_gms}g.pdf",
-            mime="application/pdf",
-            use_container_width=True,
-        )
+        if HAS_REPORTLAB:
+            pdf_bytes = generate_tariff_pdf(sel_country, wt_gms, export_tariff_df, export_comp_df, generated_ts)
+            st.download_button(
+                label="📄 Download Tariff as PDF (.pdf)",
+                data=pdf_bytes,
+                file_name=f"India_Post_Tariff_{safe_country}_{wt_gms}g.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
+        else:
+            st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
 
 cat_opts = ["All Categories", "EMS Speed Post — Documents", "EMS Speed Post — Merchandise", "International Air Parcel", "International Tracked Packet (ITPS)", "India Post Global Express (IPGX)"]
 

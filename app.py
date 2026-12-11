@@ -111,9 +111,6 @@ def save_ipgx_fuel(fuel_pct):
         json.dump({"fuel_pct": float(fuel_pct)}, f)
 
 
-# =========================================================
-# HEADER BANNER (ALWAYS VISIBLE)
-# =========================================================
 st.markdown(
     """
     <div class="indiapost-banner">
@@ -129,9 +126,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# =========================================================
-# DEDICATED LOGIN SCREEN GATE (RUNS BEFORE LOADING PORTAL)
-# =========================================================
 if "authenticated_role" not in st.session_state:
     st.session_state.authenticated_role = None
 
@@ -154,7 +148,7 @@ if st.session_state.authenticated_role not in ["Customer", "Booking Counter PA",
         selected_user_type = st.selectbox("Select User Type", role_choices, key="login_role_selector")
 
         if selected_user_type == "Customer":
-            st.info("Public tariff lookup mode — no password required.")
+            st.info("Public tariff lookup & rate comparison mode — no password required.")
             if st.button("Enter Customer Portal →", use_container_width=True, key="btn_enter_customer"):
                 st.session_state.authenticated_role = "Customer"
                 st.session_state.last_alerted_country = None
@@ -338,6 +332,38 @@ def calculate_ipgx_rate(country_name, weight_gms, fuel_pct):
     )
 
 
+def build_customer_comparison_table(country_name, services, fuel_pct):
+    """Generates a side-by-side rate comparison across standard international weight slabs."""
+    sample_weights_g = [
+        ("250 g", 250),
+        ("500 g", 500),
+        ("1 Kg", 1000),
+        ("2 Kg", 2000),
+        ("5 Kg", 5000),
+        ("10 Kg", 10000),
+        ("15 Kg", 15000),
+        ("20 Kg", 20000),
+    ]
+    rows = []
+    for label, wt_g in sample_weights_g:
+        row_data = {"Weight Slab": label}
+        for svc in services:
+            is_active = str(svc["avail"]).strip() == "Yes"
+            max_kg = svc["max_kg"]
+            max_g = int(max_kg * 1000)
+            if not is_active or max_kg <= 0 or wt_g > max_g:
+                row_data[svc["name"]] = "—"
+            else:
+                slabs = max(1, math.ceil(wt_g / svc["slab_g"]))
+                amt = round(svc["base"] + (slabs - 1) * svc["addl"], 2)
+                row_data[svc["name"]] = f"₹ {amt:,.2f}"
+
+        ipgx_cov, _, _, _, _, ipgx_amt = calculate_ipgx_rate(country_name, wt_g, fuel_pct)
+        row_data["India Post Global Express (IPGX)"] = ipgx_amt if ipgx_cov else "—"
+        rows.append(row_data)
+    return pd.DataFrame(rows)
+
+
 def load_tariff_data(file_path):
     df_lookup = pd.read_excel(file_path, sheet_name="LookupLists")
     df_countries = df_lookup.iloc[:, 4:17].dropna(subset=["Country_Name"]).copy()
@@ -451,7 +477,7 @@ with bar_r:
         st.rerun()
 
 if is_customer:
-    tabs = st.tabs(["🧮 Postage Calculator"])
+    tabs = st.tabs(["🧮 Postage Calculator & Rate Comparison"])
     tab_calc = tabs[0]
 elif is_counter_pa:
     tabs = st.tabs(["🧮 Counter Postage & Status", "📋 Active Delay Watchlist"])
@@ -532,4 +558,68 @@ with tab_calc:
         cat_delayed = not active_delays[active_delays["Affected Product / Category ▼"].isin(["All Categories", svc["name"]])].empty
 
         if not is_active:
-            status_txt, deliv_txt, wt_txt, postage_txt = "Not Available / Suspended", "—",
+            status_txt, deliv_txt, wt_txt, postage_txt = "Not Available / Suspended", "—", "Service Inactive", "Service Unavailable"
+        elif max_kg == 0:
+            status_txt, deliv_txt, wt_txt, postage_txt = "Available", ("⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"), "No Tariff Defined", "No Tariff Defined"
+        elif weight_gms > max_g:
+            status_txt, deliv_txt, wt_txt, postage_txt = "Available", ("⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"), f"Exceeds Max ({int(max_kg)} Kg)", "Exceeds Max Weight"
+        else:
+            status_txt = "Available"
+            deliv_txt = "⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"
+            wt_txt = "Within Limit"
+            slabs = max(1, math.ceil(weight_gms / svc["slab_g"]))
+            postage_txt = f"₹ {round(svc['base'] + (slabs - 1) * svc['addl'], 2):,.2f}"
+
+        results.append({
+            "Product / Service Category": svc["name"],
+            "Master Service Status": status_txt,
+            "Delivery Performance": deliv_txt,
+            "Weight Check": wt_txt,
+            "Max Weight": f"{int(max_kg)} Kg" if max_kg > 0 else "—",
+            "Base / Slab (Incl. GST)": f"₹ {svc['base']:,.2f}" if max_kg > 0 else "—",
+            "Addl. Slab / Fuel (Incl. GST)": f"₹ {svc['addl']:,.2f}" if max_kg > 0 else "—",
+            "Final Postage (Incl. 18% GST)": postage_txt,
+        })
+
+    ipgx_covered, ipgx_status, ipgx_wt, ipgx_base, ipgx_fuel_str, ipgx_final = calculate_ipgx_rate(
+        selected_country, weight_gms, current_ipgx_fuel
+    )
+    ipgx_delayed = not active_delays[
+        active_delays["Affected Product / Category ▼"].isin(["All Categories", "India Post Global Express (IPGX)"])
+    ].empty
+    ipgx_deliv = "—" if not ipgx_covered else ("⚠️ Delay in Delivery" if ipgx_delayed else "On Time Delivery")
+
+    results.append({
+        "Product / Service Category": "India Post Global Express (IPGX)",
+        "Master Service Status": ipgx_status,
+        "Delivery Performance": ipgx_deliv,
+        "Weight Check": ipgx_wt,
+        "Max Weight": "300 Kg" if ipgx_covered else "—",
+        "Base / Slab (Incl. GST)": ipgx_base,
+        "Addl. Slab / Fuel (Incl. GST)": ipgx_fuel_str,
+        "Final Postage (Incl. 18% GST)": ipgx_final,
+    })
+
+    st.subheader("Calculated Postage & Service Status")
+    full_df = pd.DataFrame(results)
+
+    if is_customer:
+        customer_cols = [
+            "Product / Service Category",
+            "Max Weight",
+            "Final Postage (Incl. 18% GST)",
+        ]
+        st.dataframe(full_df[customer_cols], use_container_width=True, hide_index=True)
+
+        st.divider()
+        st.subheader(f"📊 Service-Wise Rate Comparison Chart — {selected_country} (Incl. 18% GST)")
+        comp_df = build_customer_comparison_table(selected_country, services, current_ipgx_fuel)
+        st.dataframe(comp_df, use_container_width=True, hide_index=True)
+        st.caption(
+            "Note: All displayed tariffs are inclusive of 18% GST. India Post Global Express (IPGX) rates are dynamic "
+            "and may vary with weekly fuel surcharges. '—' indicates the service is unavailable or exceeds the weight limit."
+        )
+    else:
+        st.dataframe(full_df, use_container_width=True, hide_index=True)
+        st.caption(
+            f"Staff Operational View ({active_role}) • Active IPGX

@@ -30,10 +30,12 @@ st.markdown(
             text-transform: uppercase; letter-spacing: 0.5px; border: 1px solid #FFFFFF;
             text-align: right; line-height: 1.4;
         }
-        .role-bar {
-            background-color: #FFFDF2; border: 2px solid #FFCC00;
-            border-left: 6px solid #CE2029; border-radius: 8px;
-            padding: 10px 16px; margin-bottom: 14px;
+        .login-card-header {
+            background: linear-gradient(180deg, #FFFFFF 0%, #FFFDF5 100%);
+            border: 2px solid #FFCC00; border-top: 5px solid #CE2029;
+            border-radius: 10px; padding: 18px 22px 12px 22px;
+            box-shadow: 0 6px 18px rgba(158, 20, 27, 0.08);
+            margin-bottom: 14px;
         }
         .stTabs [data-baseweb="tab-list"] { gap: 8px; border-bottom: none; }
         .stTabs [data-baseweb="tab"] {
@@ -110,7 +112,72 @@ def save_ipgx_fuel(fuel_pct):
 
 
 # =========================================================
-# IPGX ANNEXURE-X OFFICIAL BASE TARIFF SCHEDULE (INR, Excl. Fuel & GST)
+# HEADER BANNER (ALWAYS VISIBLE)
+# =========================================================
+st.markdown(
+    """
+    <div class="indiapost-banner">
+        <div>
+            <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
+            <p>Dak Ghar Niryat Kendra • Live Postage, Service Availability & Delay Watchlist</p>
+        </div>
+        <div class="indiapost-badge">
+            International Business Centre,<br>O/o The Director<br>Foreign Post,<br>Chennai 600001
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# =========================================================
+# DEDICATED LOGIN SCREEN GATE (RUNS BEFORE LOADING PORTAL)
+# =========================================================
+if "authenticated_role" not in st.session_state:
+    st.session_state.authenticated_role = None
+
+if st.session_state.authenticated_role not in ["Customer", "Booking Counter PA", "FPO User", "Supervisor"]:
+    _, login_col, _ = st.columns([1.1, 1.5, 1.1])
+    with login_col:
+        st.markdown(
+            """
+            <div class="login-card-header">
+                <h3 style="margin:0 0 6px 0; color:#CE2029;">🔐 Portal User Login</h3>
+                <p style="margin:0; color:#5C4500; font-size:0.92rem; font-weight:600;">
+                    Select your user category below to access the International Tariff & Delay Alert Portal.
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        role_choices = ["Customer", "Booking Counter PA", "FPO User", "Supervisor"]
+        selected_user_type = st.selectbox("Select User Type", role_choices, key="login_role_selector")
+
+        if selected_user_type == "Customer":
+            st.info("Public tariff lookup mode — no password required.")
+            if st.button("Enter Customer Portal →", use_container_width=True, key="btn_enter_customer"):
+                st.session_state.authenticated_role = "Customer"
+                st.session_state.last_alerted_country = None
+                st.rerun()
+        else:
+            entered_pwd = st.text_input(
+                f"Enter {selected_user_type} Password",
+                type="password",
+                placeholder="Enter password",
+                key="login_pwd_input",
+            )
+            if st.button(f"Login as {selected_user_type} →", use_container_width=True, key="btn_login_staff"):
+                if entered_pwd == ROLE_PASSWORDS[selected_user_type]:
+                    st.session_state.authenticated_role = selected_user_type
+                    st.session_state.last_alerted_country = None
+                    st.rerun()
+                else:
+                    st.error(f"Incorrect password for {selected_user_type}.")
+
+    st.stop()
+
+# =========================================================
+# IPGX ANNEXURE-X OFFICIAL BASE TARIFF SCHEDULE
 # =========================================================
 IPGX_WEIGHT_SLABS = [
     0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0,
@@ -360,76 +427,29 @@ if not os.path.exists(EXCEL_FILE):
 df_countries, df_avail, df_delay = load_tariff_data(EXCEL_FILE)
 country_list = sorted(df_countries["Country_Name"].unique().tolist())
 
-# =========================================================
-# SESSION STATE FOR ROLE MANAGEMENT
-# =========================================================
-if "active_role" not in st.session_state:
-    st.session_state.active_role = "Customer"
-
-st.markdown(
-    """
-    <div class="indiapost-banner">
-        <div>
-            <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
-            <p>Dak Ghar Niryat Kendra • Live Postage, Service Availability & Delay Watchlist</p>
-        </div>
-        <div class="indiapost-badge">
-            International Business Centre,<br>O/o The Director<br>Foreign Post,<br>Chennai 600001
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-# =========================================================
-# ROLE ACCESS BAR
-# =========================================================
-with st.container():
-    r_col1, r_col2, r_col3, r_col4 = st.columns([1.6, 1.5, 1, 1.4])
-    with r_col1:
-        role_options = ["Customer", "Booking Counter PA", "FPO User", "Supervisor"]
-        selected_role_choice = st.selectbox(
-            "Select User Role",
-            role_options,
-            index=role_options.index(st.session_state.active_role),
-        )
-    with r_col2:
-        if selected_role_choice == "Customer":
-            role_pwd = ""
-            st.text_input("Access Credential", value="Public Access (No Password)", disabled=True)
-        elif selected_role_choice == st.session_state.active_role:
-            role_pwd = ""
-            st.text_input("Access Status", value=f"Active: {st.session_state.active_role}", disabled=True)
-        else:
-            role_pwd = st.text_input(f"{selected_role_choice} Password", type="password", placeholder="Enter role password")
-    with r_col3:
-        st.write("")
-        st.write("")
-        if selected_role_choice == "Customer":
-            if st.session_state.active_role != "Customer":
-                st.session_state.active_role = "Customer"
-                st.rerun()
-        elif selected_role_choice != st.session_state.active_role:
-            if st.button("Switch Role", use_container_width=True):
-                if role_pwd == ROLE_PASSWORDS[selected_role_choice]:
-                    st.session_state.active_role = selected_role_choice
-                    st.rerun()
-                else:
-                    st.error("Invalid password.")
-        else:
-            if st.button("Logout to Customer", use_container_width=True):
-                st.session_state.active_role = "Customer"
-                st.rerun()
-    with r_col4:
-        st.metric("Current Role", st.session_state.active_role)
-
-active_role = st.session_state.active_role
+active_role = st.session_state.authenticated_role
 is_customer = active_role == "Customer"
 is_counter_pa = active_role == "Booking Counter PA"
 is_fpo_user = active_role == "FPO User"
 is_supervisor = active_role == "Supervisor"
 
-# Build role-specific navigation tabs
+bar_l, bar_r = st.columns([4, 1])
+with bar_l:
+    st.markdown(
+        f"""
+        <div style="background-color:#FFFDF2; border:1.5px solid #FFCC00; border-left:6px solid #CE2029;
+                    padding:8px 14px; border-radius:6px; color:#8B0000; font-weight:700; margin-bottom:10px;">
+            👤 Logged in as: <span style="color:#CE2029;">{active_role}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+with bar_r:
+    if st.button("🚪 Switch User / Logout", use_container_width=True):
+        st.session_state.authenticated_role = None
+        st.session_state.last_alerted_country = None
+        st.rerun()
+
 if is_customer:
     tabs = st.tabs(["🧮 Postage Calculator"])
     tab_calc = tabs[0]
@@ -439,13 +459,10 @@ elif is_counter_pa:
 elif is_fpo_user:
     tabs = st.tabs(["🧮 Postage & Service Status", "🛃 FPO Delay Watchlist Manager"])
     tab_calc, tab_fpo = tabs[0], tabs[1]
-else:  # Supervisor
+else:
     tabs = st.tabs(["🧮 Postage & Service Status", "🔐 Supervisor Admin Panel"])
     tab_calc, tab_admin = tabs[0], tabs[1]
 
-# =========================================================
-# TAB 1: POSTAGE CALCULATOR (TAILORED PER ROLE)
-# =========================================================
 with tab_calc:
     current_ipgx_fuel = get_saved_ipgx_fuel()
 
@@ -515,285 +532,4 @@ with tab_calc:
         cat_delayed = not active_delays[active_delays["Affected Product / Category ▼"].isin(["All Categories", svc["name"]])].empty
 
         if not is_active:
-            status_txt, deliv_txt, wt_txt, postage_txt = "Not Available / Suspended", "—", "Service Inactive", "Service Unavailable"
-        elif max_kg == 0:
-            status_txt, deliv_txt, wt_txt, postage_txt = "Available", ("⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"), "No Tariff Defined", "No Tariff Defined"
-        elif weight_gms > max_g:
-            status_txt, deliv_txt, wt_txt, postage_txt = "Available", ("⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"), f"Exceeds Max ({int(max_kg)} Kg)", "Exceeds Max Weight"
-        else:
-            status_txt = "Available"
-            deliv_txt = "⚠️ Delay in Delivery" if cat_delayed else "On Time Delivery"
-            wt_txt = "Within Limit"
-            slabs = max(1, math.ceil(weight_gms / svc["slab_g"]))
-            postage_txt = f"₹ {round(svc['base'] + (slabs - 1) * svc['addl'], 2):,.2f}"
-
-        results.append({
-            "Product / Service Category": svc["name"],
-            "Master Service Status": status_txt,
-            "Delivery Performance": deliv_txt,
-            "Weight Check": wt_txt,
-            "Max Weight": f"{int(max_kg)} Kg" if max_kg > 0 else "—",
-            "Base / Slab (Incl. GST)": f"₹ {svc['base']:,.2f}" if max_kg > 0 else "—",
-            "Addl. Slab / Fuel (Incl. GST)": f"₹ {svc['addl']:,.2f}" if max_kg > 0 else "—",
-            "Final Postage (Incl. 18% GST)": postage_txt,
-        })
-
-    # IPGX Row (uses Supervisor-configured weekly fuel surcharge)
-    ipgx_covered, ipgx_status, ipgx_wt, ipgx_base, ipgx_fuel_str, ipgx_final = calculate_ipgx_rate(
-        selected_country, weight_gms, current_ipgx_fuel
-    )
-    ipgx_delayed = not active_delays[
-        active_delays["Affected Product / Category ▼"].isin(["All Categories", "India Post Global Express (IPGX)"])
-    ].empty
-    ipgx_deliv = "—" if not ipgx_covered else ("⚠️ Delay in Delivery" if ipgx_delayed else "On Time Delivery")
-
-    results.append({
-        "Product / Service Category": "India Post Global Express (IPGX)",
-        "Master Service Status": ipgx_status,
-        "Delivery Performance": ipgx_deliv,
-        "Weight Check": ipgx_wt,
-        "Max Weight": "300 Kg" if ipgx_covered else "—",
-        "Base / Slab (Incl. GST)": ipgx_base,
-        "Addl. Slab / Fuel (Incl. GST)": ipgx_fuel_str,
-        "Final Postage (Incl. 18% GST)": ipgx_final,
-    })
-
-    st.subheader("Calculated Postage & Service Status")
-    full_df = pd.DataFrame(results)
-
-    if is_customer:
-        # Customer view: strictly Product/Service Category, Max Weight, and Final Postage
-        customer_cols = [
-            "Product / Service Category",
-            "Max Weight",
-            "Final Postage (Incl. 18% GST)",
-        ]
-        st.dataframe(full_df[customer_cols], use_container_width=True, hide_index=True)
-        st.caption(
-            "Note: All displayed tariffs are inclusive of 18% GST. India Post Global Express (IPGX) rates are dynamic "
-            "and include the applicable weekly fuel surcharge."
-        )
-    else:
-        # Staff view (Booking Counter PA, FPO User, Supervisor): full operational columns
-        st.dataframe(full_df, use_container_width=True, hide_index=True)
-        st.caption(
-            f"Staff Operational View ({active_role}) • Active IPGX Weekly Fuel Surcharge Applied: {current_ipgx_fuel:.1f}% "
-            "(Configured by Supervisor)."
-        )
-
-# =========================================================
-# TAB FOR BOOKING COUNTER PA: READ-ONLY DELAY WATCHLIST
-# =========================================================
-if is_counter_pa:
-    with tab_pa_delays:
-        st.subheader("Active Delay in Delivery Watchlist (Counter Reference)")
-        active_only_df = df_delay[df_delay["Delay Status ▼"] == "Active Delay"]
-        if active_only_df.empty:
-            st.success("No active delivery delays reported across international destinations.")
-        else:
-            st.dataframe(
-                active_only_df[[
-                    "Country / Destination ▼",
-                    "Affected Product / Category ▼",
-                    "Delay Status ▼",
-                    "Reason / Operational Remarks",
-                    "Est. Delay (Days)",
-                ]],
-                use_container_width=True,
-                hide_index=True,
-            )
-
-# =========================================================
-# TAB FOR FPO USER: DELAY WATCHLIST MANAGEMENT & EXCEL EXPORT
-# =========================================================
-if is_fpo_user:
-    with tab_fpo:
-        st.subheader("FPO Operations — Delay in Delivery Watchlist")
-        st.info("Logged in as FPO User. You can log new transit/customs delays, mark delays resolved, and export the workbook.")
-
-        cat_options = [
-            "All Categories",
-            "EMS Speed Post — Documents",
-            "EMS Speed Post — Merchandise",
-            "International Air Parcel",
-            "International Tracked Packet (ITPS)",
-            "India Post Global Express (IPGX)",
-        ]
-        with st.form("fpo_add_delay_form", clear_on_submit=True):
-            f1, f2, f3, f4 = st.columns([1.8, 1.8, 2.2, 1])
-            with f1:
-                new_delay_country = st.selectbox("Destination Country", country_list)
-            with f2:
-                new_delay_cat = st.selectbox("Affected Category", cat_options)
-            with f3:
-                new_delay_reason = st.text_input("Reason / Operational Remarks", placeholder="e.g., Customs hold / Flight rerouting")
-            with f4:
-                new_delay_days = st.number_input("Est. Delay (Days)", min_value=1, max_value=90, value=7)
-
-            if st.form_submit_button("➕ Add Active Delay Alert"):
-                new_row = pd.DataFrame([{
-                    "Sl. No.": len(df_delay) + 1,
-                    "Country / Destination ▼": new_delay_country,
-                    "Affected Product / Category ▼": new_delay_cat,
-                    "Delay Status ▼": "Active Delay",
-                    "Reason / Operational Remarks": new_delay_reason,
-                    "Est. Delay (Days)": new_delay_days,
-                }])
-                save_delays_to_excel(EXCEL_FILE, pd.concat([df_delay, new_row], ignore_index=True))
-                st.session_state.last_alerted_country = None
-                st.success(f"Added Active Delay alert for {new_delay_country} ({new_delay_cat}).")
-                st.rerun()
-
-        editable_delay_cols = ["Country / Destination ▼", "Affected Product / Category ▼", "Delay Status ▼", "Reason / Operational Remarks", "Est. Delay (Days)"]
-        edited_delays = st.data_editor(
-            df_delay[editable_delay_cols],
-            num_rows="dynamic",
-            use_container_width=True,
-            column_config={
-                "Country / Destination ▼": st.column_config.SelectboxColumn("Country / Destination", options=country_list, required=True),
-                "Affected Product / Category ▼": st.column_config.SelectboxColumn("Affected Category", options=cat_options, required=True),
-                "Delay Status ▼": st.column_config.SelectboxColumn("Delay Status", options=["Active Delay", "Resolved"], required=True),
-                "Est. Delay (Days)": st.column_config.NumberColumn("Est. Delay (Days)", min_value=1, max_value=90),
-            },
-            key="fpo_delay_editor",
-        )
-        if st.button("💾 Save Delay Watchlist Changes"):
-            save_delays_to_excel(EXCEL_FILE, edited_delays)
-            st.session_state.last_alerted_country = None
-            st.success("Delay in Delivery Watchlist saved!")
-            st.rerun()
-
-        st.divider()
-        with open(EXCEL_FILE, "rb") as f_excel:
-            st.download_button(
-                label="📥 Download Updated Master Excel (.xlsx)",
-                data=f_excel,
-                file_name=EXCEL_FILE,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
-
-# =========================================================
-# TAB FOR SUPERVISOR: FULL ADMINISTRATIVE CONTROLS
-# =========================================================
-if is_supervisor:
-    with tab_admin:
-        st.subheader("Supervisor Operational Controls")
-        st.info("Authenticated as Supervisor. All configuration changes update the live portal immediately.")
-
-        st.markdown("### 1. Configure Weekly IPGX Fuel Surcharge (%)")
-        fc1, fc2 = st.columns([1.5, 3])
-        with fc1:
-            admin_fuel_val = st.number_input(
-                "Weekly IPGX Fuel Surcharge (%)",
-                min_value=0.0,
-                max_value=100.0,
-                value=get_saved_ipgx_fuel(),
-                step=0.5,
-            )
-        with fc2:
-            st.write("")
-            st.write("")
-            if st.button("💾 Save IPGX Fuel Surcharge"):
-                save_ipgx_fuel(admin_fuel_val)
-                st.success(f"Weekly IPGX fuel surcharge saved as {admin_fuel_val:.1f}%!")
-                st.rerun()
-
-        st.divider()
-        st.markdown("### 2. Manage Delay in Delivery Watchlist")
-        cat_options = [
-            "All Categories",
-            "EMS Speed Post — Documents",
-            "EMS Speed Post — Merchandise",
-            "International Air Parcel",
-            "International Tracked Packet (ITPS)",
-            "India Post Global Express (IPGX)",
-        ]
-        with st.form("sup_add_delay_form", clear_on_submit=True):
-            f1, f2, f3, f4 = st.columns([1.8, 1.8, 2.2, 1])
-            with f1:
-                new_delay_country = st.selectbox("Destination Country", country_list)
-            with f2:
-                new_delay_cat = st.selectbox("Affected Category", cat_options)
-            with f3:
-                new_delay_reason = st.text_input("Reason / Operational Remarks", placeholder="e.g., Airspace / customs hold")
-            with f4:
-                new_delay_days = st.number_input("Est. Delay (Days)", min_value=1, max_value=90, value=7)
-
-            if st.form_submit_button("➕ Add Active Delay Alert"):
-                new_row = pd.DataFrame([{
-                    "Sl. No.": len(df_delay) + 1,
-                    "Country / Destination ▼": new_delay_country,
-                    "Affected Product / Category ▼": new_delay_cat,
-                    "Delay Status ▼": "Active Delay",
-                    "Reason / Operational Remarks": new_delay_reason,
-                    "Est. Delay (Days)": new_delay_days,
-                }])
-                save_delays_to_excel(EXCEL_FILE, pd.concat([df_delay, new_row], ignore_index=True))
-                st.session_state.last_alerted_country = None
-                st.success(f"Added Active Delay alert for {new_delay_country} ({new_delay_cat}).")
-                st.rerun()
-
-        editable_delay_cols = ["Country / Destination ▼", "Affected Product / Category ▼", "Delay Status ▼", "Reason / Operational Remarks", "Est. Delay (Days)"]
-        edited_delays = st.data_editor(
-            df_delay[editable_delay_cols],
-            num_rows="dynamic",
-            use_container_width=True,
-            column_config={
-                "Country / Destination ▼": st.column_config.SelectboxColumn("Country / Destination", options=country_list, required=True),
-                "Affected Product / Category ▼": st.column_config.SelectboxColumn("Affected Category", options=cat_options, required=True),
-                "Delay Status ▼": st.column_config.SelectboxColumn("Delay Status", options=["Active Delay", "Resolved"], required=True),
-                "Est. Delay (Days)": st.column_config.NumberColumn("Est. Delay (Days)", min_value=1, max_value=90),
-            },
-            key="sup_delay_editor",
-        )
-        if st.button("💾 Save Delay Watchlist Changes"):
-            save_delays_to_excel(EXCEL_FILE, edited_delays)
-            st.session_state.last_alerted_country = None
-            st.success("Delay in Delivery Watchlist saved!")
-            st.rerun()
-
-        st.divider()
-        st.markdown("### 3. Update Category-Wise Service Availability (`Yes` / `No`)")
-        search_cntry = st.text_input("Filter countries by name", placeholder="Type country name (e.g., France, Japan, United Arab Emirates)...")
-
-        avail_cols = list(df_avail.columns)
-        col_country, col_doc, col_mer, col_ap, col_itps = avail_cols[1], avail_cols[2], avail_cols[4], avail_cols[6], avail_cols[8]
-        display_avail = df_avail[[col_country, col_doc, col_mer, col_ap, col_itps]].copy()
-        if search_cntry.strip():
-            display_avail = display_avail[display_avail[col_country].str.contains(search_cntry.strip(), case=False, na=False)]
-
-        edited_avail = st.data_editor(
-            display_avail,
-            use_container_width=True,
-            hide_index=True,
-            disabled=[col_country],
-            column_config={
-                col_doc: st.column_config.SelectboxColumn("EMS Documents", options=["Yes", "No"], required=True),
-                col_mer: st.column_config.SelectboxColumn("EMS Merchandise", options=["Yes", "No"], required=True),
-                col_ap: st.column_config.SelectboxColumn("Air Parcel", options=["Yes", "No"], required=True),
-                col_itps: st.column_config.SelectboxColumn("ITPS Packet", options=["Yes", "No"], required=True),
-            },
-            key="sup_avail_editor",
-        )
-
-        if st.button("💾 Save Service Availability Changes"):
-            full_avail = df_avail.copy()
-            for _, erow in edited_avail.iterrows():
-                mask = full_avail[col_country] == erow[col_country]
-                full_avail.loc[mask, col_doc] = erow[col_doc]
-                full_avail.loc[mask, col_mer] = erow[col_mer]
-                full_avail.loc[mask, col_ap] = erow[col_ap]
-                full_avail.loc[mask, col_itps] = erow[col_itps]
-            save_availability_to_excel(EXCEL_FILE, full_avail)
-            st.session_state.last_alerted_country = None
-            st.success("Service Availability Master updated!")
-            st.rerun()
-
-        st.divider()
-        with open(EXCEL_FILE, "rb") as f_excel:
-            st.download_button(
-                label="📥 Download Updated Master Excel (.xlsx)",
-                data=f_excel,
-                file_name=EXCEL_FILE,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
+            status_txt, deliv_txt, wt_txt, postage_txt = "Not Available / Suspended", "—",

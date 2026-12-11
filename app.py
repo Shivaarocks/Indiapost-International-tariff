@@ -546,10 +546,10 @@ with tab_calc:
             pg_t = f"₹ {round(s['base'] + (slabs - 1) * s['addl'], 2):,.2f}"
         results.append({
             "Product / Service Category": s["name"], "Master Service Status": st_t, "Delivery Performance": dl_t,
-            "Weight Check": wt_t, "Max Weight": f"{int(mkg)} Kg" if mkg > 0 else "—",
+            "Weight Check": wt_t, "Final Postage (Incl. 18% GST)": pg_t,
             "Base / Slab (Incl. GST)": f"₹ {s['base']:,.2f}" if mkg > 0 else "—",
             "Addl. Slab / Fuel (Incl. GST)": f"₹ {s['addl']:,.2f}" if mkg > 0 else "—",
-            "Final Postage (Incl. 18% GST)": pg_t,
+            "Max Weight": f"{int(mkg)} Kg" if mkg > 0 else "—",
         })
 
     icov, istat, iwt, ibase, ifuel, ifinal = calc_ipgx(sel_country, wt_gms, fuel_pct)
@@ -557,14 +557,14 @@ with tab_calc:
     results.append({
         "Product / Service Category": "India Post Global Express (IPGX)", "Master Service Status": istat,
         "Delivery Performance": "—" if not icov else ("⚠️ Delay in Delivery" if idel else "On Time Delivery"),
-        "Weight Check": iwt, "Max Weight": "300 Kg" if icov else "—",
-        "Base / Slab (Incl. GST)": ibase, "Addl. Slab / Fuel (Incl. GST)": ifuel, "Final Postage (Incl. 18% GST)": ifinal,
+        "Weight Check": iwt, "Final Postage (Incl. 18% GST)": ifinal,
+        "Base / Slab (Incl. GST)": ibase, "Addl. Slab / Fuel (Incl. GST)": ifuel, "Max Weight": "300 Kg" if icov else "—",
     })
 
     st.subheader("Calculated Postage & Service Status")
     full_df = pd.DataFrame(results)
     if is_cust:
-        export_tariff_df = full_df[["Product / Service Category", "Max Weight", "Final Postage (Incl. 18% GST)"]]
+        export_tariff_df = full_df[["Product / Service Category", "Final Postage (Incl. 18% GST)", "Max Weight"]]
         st.dataframe(export_tariff_df, use_container_width=True, hide_index=True)
         st.divider()
         st.subheader(f"📊 Service-Wise Rate Comparison Chart — {sel_country} (Incl. 18% GST)")

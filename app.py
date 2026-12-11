@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import openpyxl
@@ -69,7 +70,185 @@ st.markdown(
 )
 
 EXCEL_FILE = "India_Post_International_Tariff_Delay_Alert_Calculator-v9.xlsx"
+IPGX_CONFIG_FILE = "ipgx_config.json"
 ADMIN_PASSWORD = st.secrets.get("ADMIN_PASSWORD", "indiapost123") if hasattr(st, "secrets") else "indiapost123"
+
+
+def get_saved_ipgx_fuel():
+    if os.path.exists(IPGX_CONFIG_FILE):
+        try:
+            with open(IPGX_CONFIG_FILE, "r", encoding="utf-8") as f:
+                return float(json.load(f).get("fuel_pct", 0.0))
+        except Exception:
+            return 0.0
+    return 0.0
+
+
+def save_ipgx_fuel(fuel_pct):
+    with open(IPGX_CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump({"fuel_pct": float(fuel_pct)}, f)
+
+
+# =========================================================
+# IPGX ANNEXURE-X OFFICIAL BASE TARIFF SCHEDULE (INR, Excl. Fuel & GST)
+# =========================================================
+IPGX_WEIGHT_SLABS = [
+    0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0,
+    5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0,
+    10.5, 11.0, 11.5, 12.0, 12.5, 13.0, 13.5, 14.0, 14.5, 15.0,
+    15.5, 16.0, 16.5, 17.0, 17.5, 18.0, 18.5, 19.0, 19.5, 20.0,
+    21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0,
+]
+
+_IPGX_EU_UK = [
+    1354, 1579, 1799, 2018, 2246, 2540, 2834, 3128, 3422, 3716,
+    3845, 3973, 4102, 4230, 4358, 4487, 4615, 4744, 4872, 5000,
+    5213, 5425, 5638, 5850, 6062, 6275, 6487, 6700, 6912, 7124,
+    7337, 7549, 7762, 7974, 8186, 8399, 8611, 8824, 9036, 9248,
+    9702, 10164, 10626, 11088, 11550, 12012, 12474, 12936, 13398, 13860,
+]
+_IPGX_US_CA = [
+    1740, 1956, 2166, 2376, 2626, 2916, 3206, 3497, 3787, 4078,
+    4222, 4366, 4510, 4654, 4798, 4942, 5086, 5230, 5374, 5518,
+    5788, 6058, 6328, 6598, 6868, 7138, 7408, 7678, 7948, 8218,
+    8488, 8758, 9028, 9298, 9568, 9838, 10108, 10378, 10648, 10918,
+    11844, 12408, 12972, 13536, 14100, 14664, 15228, 15792, 16356, 16920,
+]
+_IPGX_AU_NZ = [
+    1610, 1814, 2123, 2431, 2747, 3019, 3292, 3564, 3836, 4109,
+    4343, 4577, 4811, 5045, 5279, 5513, 5747, 5981, 6215, 6449,
+    6654, 6859, 7064, 7270, 7475, 7680, 7885, 8090, 8296, 8501,
+    8706, 8911, 9116, 9322, 9527, 9732, 9937, 10142, 10348, 10553,
+    11340, 11880, 12420, 12960, 13500, 14040, 14580, 15120, 15660, 16200,
+]
+_IPGX_BR_ZA = [
+    2494, 3244, 3605, 3966, 4330, 4704, 5078, 5453, 5827, 6202,
+    8513, 10824, 13135, 15446, 17758, 20069, 22380, 24691, 27002, 29314,
+    29449, 29585, 29720, 29856, 29992, 30127, 30263, 30398, 30534, 30670,
+    30805, 30941, 31076, 31212, 31348, 31483, 31619, 31754, 31890, 32026,
+    43999, 46094, 48190, 50285, 52380, 54475, 56570, 58666, 60761, 62856,
+]
+
+IPGX_SLAB_RATES = {
+    "UAE": [
+        1308, 1558, 1858, 2158, 2449, 2689, 2929, 3169, 3409, 3649,
+        3758, 3868, 3977, 4086, 4195, 4304, 4414, 4523, 4632, 4741,
+        4882, 5022, 5162, 5303, 5443, 5584, 5724, 5864, 6005, 6145,
+        6286, 6426, 6566, 6707, 6847, 6988, 7128, 7268, 7409, 7549,
+        8442, 8844, 9246, 9648, 10050, 10452, 10854, 11256, 11658, 12060,
+    ],
+    "SINGAPORE": [
+        1320, 1556, 1858, 2159, 2426, 2686, 2945, 3204, 3463, 3722,
+        3919, 4116, 4313, 4510, 4706, 4903, 5100, 5297, 5494, 5690,
+        5788, 5885, 5982, 6079, 6176, 6274, 6371, 6468, 6565, 6662,
+        6760, 6857, 6954, 7051, 7148, 7246, 7343, 7440, 7537, 7634,
+        8568, 8976, 9384, 9792, 10200, 10608, 11016, 11424, 11832, 12240,
+    ],
+    "JAPAN": [
+        1362, 1739, 2030, 2322, 2586, 2822, 3059, 3295, 3532, 3768,
+        4084, 4399, 4715, 5030, 5346, 5662, 5977, 6293, 6608, 6924,
+        7054, 7183, 7313, 7442, 7572, 7702, 7831, 7961, 8090, 8220,
+        8350, 8479, 8609, 8738, 8868, 8998, 9127, 9257, 9386, 9516,
+        9979, 10454, 10930, 11405, 11880, 12355, 12830, 13306, 13781, 14256,
+    ],
+    "AUSTRALIA": _IPGX_AU_NZ,
+    "NEW ZEALAND": _IPGX_AU_NZ,
+    "FRANCE": _IPGX_EU_UK,
+    "GERMANY": _IPGX_EU_UK,
+    "UK": _IPGX_EU_UK,
+    "CANADA": _IPGX_US_CA,
+    "USA": _IPGX_US_CA,
+    "BRAZIL": _IPGX_BR_ZA,
+    "SOUTH AFRICA": _IPGX_BR_ZA,
+}
+
+IPGX_FLAT_PER_KG_ABOVE_30 = {
+    "USA": 540,
+    "UK": 462,
+    "GERMANY": 462,
+    "FRANCE": 462,
+    "CANADA": 462,
+    "AUSTRALIA": 540,
+    "NEW ZEALAND": 540,
+    "JAPAN": 475,
+    "SINGAPORE": 408,
+    "UAE": 402,
+    "BRAZIL": 1001,
+    "SOUTH AFRICA": 1001,
+}
+
+IPGX_COUNTRY_ALIASES = {
+    "UNITED ARAB EMIRATES": "UAE",
+    "UAE": "UAE",
+    "U.A.E.": "UAE",
+    "UNITED STATES OF AMERICA": "USA",
+    "UNITED STATES": "USA",
+    "USA": "USA",
+    "U.S.A.": "USA",
+    "UNITED KINGDOM": "UK",
+    "GREAT BRITAIN": "UK",
+    "UK": "UK",
+    "U.K.": "UK",
+    "SINGAPORE": "SINGAPORE",
+    "JAPAN": "JAPAN",
+    "AUSTRALIA": "AUSTRALIA",
+    "NEW ZEALAND": "NEW ZEALAND",
+    "FRANCE": "FRANCE",
+    "GERMANY": "GERMANY",
+    "CANADA": "CANADA",
+    "BRAZIL": "BRAZIL",
+    "SOUTH AFRICA": "SOUTH AFRICA",
+}
+
+
+def resolve_ipgx_key(country_name):
+    cleaned = str(country_name).strip().upper()
+    if cleaned in IPGX_COUNTRY_ALIASES:
+        return IPGX_COUNTRY_ALIASES[cleaned]
+    for alias, key in IPGX_COUNTRY_ALIASES.items():
+        if alias in cleaned:
+            return key
+    return None
+
+
+def calculate_ipgx_rate(country_name, weight_gms, fuel_pct):
+    ipgx_key = resolve_ipgx_key(country_name)
+    if not ipgx_key:
+        return (False, "Not Covered under IPGX", "—", "—", "—", "Not Covered under IPGX")
+
+    if weight_gms > 300000:
+        return (True, "Available", "Exceeds Max (300 Kg)", "—", "—", "Exceeds Max Weight")
+
+    wt_kg = weight_gms / 1000.0
+    if wt_kg <= 20.0:
+        slab_kg = max(0.5, math.ceil(wt_kg * 2.0) / 2.0)
+        idx = IPGX_WEIGHT_SLABS.index(slab_kg)
+        base_charge = float(IPGX_SLAB_RATES[ipgx_key][idx])
+        slab_label = f"{slab_kg:.1f} Kg slab"
+    elif wt_kg <= 30.0:
+        slab_kg = float(math.ceil(wt_kg))
+        idx = IPGX_WEIGHT_SLABS.index(slab_kg)
+        base_charge = float(IPGX_SLAB_RATES[ipgx_key][idx])
+        slab_label = f"{int(slab_kg)} Kg slab"
+    else:
+        billed_kg = math.ceil(wt_kg)
+        per_kg = IPGX_FLAT_PER_KG_ABOVE_30[ipgx_key]
+        base_charge = float(billed_kg * per_kg)
+        slab_label = f"{billed_kg} Kg × ₹{per_kg}/kg"
+
+    fuel_amt = round(base_charge * (fuel_pct / 100.0), 2)
+    total_incl_gst = round((base_charge + fuel_amt) * 1.18, 2)
+    base_incl_gst = round(base_charge * 1.18, 2)
+    fuel_incl_gst = round(fuel_amt * 1.18, 2)
+
+    return (
+        True,
+        "Available",
+        f"Within Limit ({slab_label})",
+        f"₹ {base_incl_gst:,.2f} (Base ₹{base_charge:,.0f})",
+        f"₹ {fuel_incl_gst:,.2f} ({fuel_pct:.1f}% Fuel)",
+        f"₹ {total_incl_gst:,.2f}",
+    )
 
 
 def load_tariff_data(file_path):
@@ -179,14 +358,17 @@ st.markdown(
 tab_calc, tab_admin = st.tabs(["🧮 Postage Calculator", "🔐 Supervisor Admin Panel"])
 
 with tab_calc:
-    col1, col2, col3 = st.columns([2, 1.2, 1])
+    default_fuel = get_saved_ipgx_fuel()
+    col1, col2, col3, col4 = st.columns([2, 1.1, 1.1, 0.9])
     with col1:
         default_idx = country_list.index("United States of America") if "United States of America" in country_list else 0
         selected_country = st.selectbox("1. Select Destination Country", country_list, index=default_idx)
     with col2:
-        weight_gms = st.number_input("2. Enter Weight in Grams", min_value=1, max_value=35000, value=1000, step=50)
+        weight_gms = st.number_input("2. Enter Weight (Grams)", min_value=1, max_value=300000, value=1000, step=50)
     with col3:
-        st.metric("Equivalent Weight", f"{weight_gms / 1000:.3f} kg")
+        ipgx_fuel_pct = st.number_input("3. IPGX Fuel Surcharge (%)", min_value=0.0, max_value=100.0, value=default_fuel, step=0.5)
+    with col4:
+        st.metric("Weight (Kg)", f"{weight_gms / 1000:.3f} kg")
 
     c_row = df_countries[df_countries["Country_Name"] == selected_country].iloc[0]
     a_row = df_avail[df_avail["Country / Destination"] == selected_country].iloc[0]
@@ -263,13 +445,37 @@ with tab_calc:
             "Delivery Performance": deliv_txt,
             "Weight Check": wt_txt,
             "Max Weight": f"{int(max_kg)} Kg" if max_kg > 0 else "—",
-            "Base Slab (Incl. GST)": f"₹ {svc['base']:,.2f}" if max_kg > 0 else "—",
-            "Addl. Slab (Incl. GST)": f"₹ {svc['addl']:,.2f}" if max_kg > 0 else "—",
+            "Base / Slab (Incl. GST)": f"₹ {svc['base']:,.2f}" if max_kg > 0 else "—",
+            "Addl. Slab / Fuel (Incl. GST)": f"₹ {svc['addl']:,.2f}" if max_kg > 0 else "—",
             "Final Postage (Incl. 18% GST)": postage_txt,
         })
 
+    # IPGX Row (always listed as the 5th service row)
+    ipgx_covered, ipgx_status, ipgx_wt, ipgx_base, ipgx_fuel_str, ipgx_final = calculate_ipgx_rate(
+        selected_country, weight_gms, ipgx_fuel_pct
+    )
+    ipgx_delayed = not active_delays[
+        active_delays["Affected Product / Category ▼"].isin(["All Categories", "India Post Global Express (IPGX)"])
+    ].empty
+    ipgx_deliv = "—" if not ipgx_covered else ("⚠️ Delay in Delivery" if ipgx_delayed else "On Time Delivery")
+
+    results.append({
+        "Product / Service Category": "India Post Global Express (IPGX)",
+        "Master Service Status": ipgx_status,
+        "Delivery Performance": ipgx_deliv,
+        "Weight Check": ipgx_wt,
+        "Max Weight": "300 Kg" if ipgx_covered else "—",
+        "Base / Slab (Incl. GST)": ipgx_base,
+        "Addl. Slab / Fuel (Incl. GST)": ipgx_fuel_str,
+        "Final Postage (Incl. 18% GST)": ipgx_final,
+    })
+
     st.subheader("Calculated Postage & Service Status")
     st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
+    st.caption(
+        "IPGX Annexure-X: 500g slabs up to 20 kg, 1 kg slabs from 20.1–30 kg, flat per-kg rates from 30.1–300 kg "
+        "(UAE, Singapore, Japan, Australia, France, Germany, UK, Canada, USA, Brazil, South Africa, New Zealand)."
+    )
 
 with tab_admin:
     st.subheader("Supervisor Operational Controls")
@@ -294,6 +500,19 @@ with tab_admin:
                 st.rerun()
 
         st.divider()
+        st.markdown("### 0. Default Weekly IPGX Fuel Surcharge (%)")
+        fc1, fc2 = st.columns([1.5, 3])
+        with fc1:
+            admin_fuel_val = st.number_input("Weekly IPGX Fuel Surcharge (%)", min_value=0.0, max_value=100.0, value=get_saved_ipgx_fuel(), step=0.5)
+        with fc2:
+            st.write("")
+            st.write("")
+            if st.button("💾 Save IPGX Fuel Surcharge"):
+                save_ipgx_fuel(admin_fuel_val)
+                st.success(f"Default weekly IPGX fuel surcharge saved as {admin_fuel_val:.1f}%!")
+                st.rerun()
+
+        st.divider()
         st.markdown("### 1. Manage Delay in Delivery Watchlist")
         cat_options = [
             "All Categories",
@@ -301,6 +520,7 @@ with tab_admin:
             "EMS Speed Post — Merchandise",
             "International Air Parcel",
             "International Tracked Packet (ITPS)",
+            "India Post Global Express (IPGX)",
         ]
         with st.form("add_delay_form", clear_on_submit=True):
             f1, f2, f3, f4 = st.columns([1.8, 1.8, 2.2, 1])

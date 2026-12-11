@@ -1,9 +1,15 @@
+import io
 import json
 import math
 import os
 import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 import streamlit as st
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 st.set_page_config(page_title="India Post | International Tariff & Delay Alert Portal", page_icon="📮", layout="wide")
 
@@ -212,6 +218,141 @@ def build_comparison(country_name, services, fuel_pct):
     return pd.DataFrame(rows)
 
 
+def generate_tariff_excel(country_name, weight_gms, fuel_pct, tariff_df, comp_df):
+    buf = io.BytesIO()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Tariff Quote"
+
+    red_fill = PatternFill(start_color="CE2029", end_color="CE2029", fill_type="solid")
+    gold_fill = PatternFill(start_color="FFCC00", end_color="FFCC00", fill_type="solid")
+    cream_fill = PatternFill(start_color="FFFDF5", end_color="FFFDF5", fill_type="solid")
+    white_font = Font(color="FFFFFF", bold=True, size=11)
+    maroon_font = Font(color="8B0000", bold=True, size=10)
+    thin = Side(style="thin", color="D9C9A3")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    ws.merge_cells("A1:H1")
+    ws["A1"] = f"INDIA POST — International Mails Tariff Quote ({country_name})"
+    ws["A1"].fill = red_fill
+    ws["A1"].font = Font(color="FFFFFF", bold=True, size=13)
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 26
+
+    ws.merge_cells("A2:H2")
+    ws["A2"] = f"Destination: {country_name} | Weight: {weight_gms} g ({weight_gms/1000:.3f} kg) | IPGX Fuel Surcharge: {fuel_pct:.1f}% | All Rates Incl. 18% GST"
+    ws["A2"].fill = gold_fill
+    ws["A2"].font = maroon_font
+    ws.row_dimensions[2].height = 20
+
+    start_r = 4
+    for c_idx, col_name in enumerate(tariff_df.columns, start=1):
+        cell = ws.cell(start_r, c_idx, col_name)
+        cell.fill = red_fill
+        cell.font = white_font
+        cell.border = border
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for r_idx, row in enumerate(tariff_df.itertuples(index=False), start=start_r + 1):
+        for c_idx, val in enumerate(row, start=1):
+            cell = ws.cell(r_idx, c_idx, str(val))
+            cell.border = border
+            if r_idx % 2 == 1:
+                cell.fill = cream_fill
+            cell.alignment = Alignment(horizontal="left" if c_idx == 1 else "center", vertical="center")
+
+    if comp_df is not None and not comp_df.empty:
+        comp_start = start_r + len(tariff_df) + 3
+        ws.merge_cells(start_row=comp_start - 1, start_column=1, end_row=comp_start - 1, end_column=len(comp_df.columns))
+        hdr = ws.cell(comp_start - 1, 1, f"Service-Wise Rate Comparison Chart — {country_name} (Incl. 18% GST)")
+        hdr.fill = gold_fill
+        hdr.font = maroon_font
+
+        for c_idx, col_name in enumerate(comp_df.columns, start=1):
+            cell = ws.cell(comp_start, c_idx, col_name)
+            cell.fill = red_fill
+            cell.font = white_font
+            cell.border = border
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        for r_idx, row in enumerate(comp_df.itertuples(index=False), start=comp_start + 1):
+            for c_idx, val in enumerate(row, start=1):
+                cell = ws.cell(r_idx, c_idx, str(val))
+                cell.border = border
+                if r_idx % 2 == 1:
+                    cell.fill = cream_fill
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    footer_r = ws.max_row + 2
+    ws.cell(footer_r, 1, "International Business Centre, O/o The Director, Foreign Post, Chennai 600001").font = maroon_font
+
+    for col in ws.columns:
+        max_len = 0
+        col_letter = openpyxl.utils.get_column_letter(col[0].column)
+        for cell in col:
+            if cell.row not in (1, 2) and cell.value:
+                max_len = max(max_len, len(str(cell.value)))
+        ws.column_dimensions[col_letter].width = max(16, min(max_len + 4, 34))
+
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def generate_tariff_pdf(country_name, weight_gms, fuel_pct, tariff_df, comp_df):
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=22, bottomMargin=22)
+    styles = getSampleStyleSheet()
+
+    title_style = ParagraphStyle("IPTitle", parent=styles["Heading1"], fontSize=14, textColor=colors.HexColor("#CE2029"), spaceAfter=4)
+    sub_style = ParagraphStyle("IPSub", parent=styles["Normal"], fontSize=9.5, textColor=colors.HexColor("#5C4500"), spaceAfter=10)
+    sec_style = ParagraphStyle("IPSec", parent=styles["Heading2"], fontSize=11, textColor=colors.HexColor("#9E141B"), spaceBefore=10, spaceAfter=6)
+    cell_style = ParagraphStyle("IPCell", parent=styles["Normal"], fontSize=8.5, leading=10.5)
+    hdr_style = ParagraphStyle("IPHdr", parent=styles["Normal"], fontSize=8.5, leading=10.5, textColor=colors.white, fontName="Helvetica-Bold")
+    foot_style = ParagraphStyle("IPFoot", parent=styles["Normal"], fontSize=8.5, textColor=colors.HexColor("#8B0000"), alignment=1, spaceBefore=12)
+
+    story = [
+        Paragraph(f"INDIA POST — International Mails Tariff Quote ({country_name})", title_style),
+        Paragraph(
+            f"<b>Destination:</b> {country_name} &nbsp;|&nbsp; <b>Weight:</b> {weight_gms} g ({weight_gms/1000:.3f} kg) &nbsp;|&nbsp; "
+            f"<b>IPGX Fuel Surcharge:</b> {fuel_pct:.1f}% &nbsp;|&nbsp; All tariffs inclusive of 18% GST",
+            sub_style,
+        ),
+    ]
+
+    def df_to_rl_table(df_in):
+        data = [[Paragraph(str(c).replace("₹", "Rs."), hdr_style) for c in df_in.columns]]
+        for row in df_in.itertuples(index=False):
+            data.append([Paragraph(str(v).replace("₹", "Rs."), cell_style) for v in row])
+        avail_w = landscape(A4)[0] - 48
+        col_w = [avail_w / len(df_in.columns)] * len(df_in.columns)
+        tbl = Table(data, colWidths=col_w, repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#CE2029")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFFDF5")]),
+            ("GRID", (0, 0), (-1, -1), 0.6, colors.HexColor("#D9C9A3")),
+            ("LINEABOVE", (0, 0), (-1, 0), 2, colors.HexColor("#FFCC00")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        return tbl
+
+    story.append(df_to_rl_table(tariff_df))
+
+    if comp_df is not None and not comp_df.empty:
+        story.append(Spacer(1, 8))
+        story.append(Paragraph(f"Service-Wise Rate Comparison Chart — {country_name} (Incl. 18% GST)", sec_style))
+        story.append(df_to_rl_table(comp_df))
+
+    story.append(Paragraph("International Business Centre, O/o The Director, Foreign Post, Chennai 600001", foot_style))
+    doc.build(story)
+    buf.seek(0)
+    return buf.getvalue()
+
+
 def load_data(path):
     lk = pd.read_excel(path, sheet_name="LookupLists").iloc[:, 4:17].dropna(subset=["Country_Name"]).copy()
     av = pd.read_excel(path, sheet_name="Service Availability Master", header=3).dropna(subset=["Country / Destination"]).copy()
@@ -404,14 +545,41 @@ with tab_calc:
     st.subheader("Calculated Postage & Service Status")
     full_df = pd.DataFrame(results)
     if is_cust:
-        st.dataframe(full_df[["Product / Service Category", "Max Weight", "Final Postage (Incl. 18% GST)"]], use_container_width=True, hide_index=True)
+        export_tariff_df = full_df[["Product / Service Category", "Max Weight", "Final Postage (Incl. 18% GST)"]]
+        st.dataframe(export_tariff_df, use_container_width=True, hide_index=True)
         st.divider()
         st.subheader(f"📊 Service-Wise Rate Comparison Chart — {sel_country} (Incl. 18% GST)")
-        st.dataframe(build_comparison(sel_country, services, fuel_pct), use_container_width=True, hide_index=True)
+        export_comp_df = build_comparison(sel_country, services, fuel_pct)
+        st.dataframe(export_comp_df, use_container_width=True, hide_index=True)
         st.caption("Note: All displayed tariffs include 18% GST. IPGX rates are dynamic and include the applicable weekly fuel surcharge.")
     else:
+        export_tariff_df = full_df
+        export_comp_df = None
         st.dataframe(full_df, use_container_width=True, hide_index=True)
         st.caption(f"Staff View ({role}) • Active IPGX Weekly Fuel Surcharge Applied: {fuel_pct:.1f}% (Configured by Supervisor).")
+
+    # Export Tariff Buttons (Excel & PDF)
+    safe_country = sel_country.replace(" ", "_")
+    excel_bytes = generate_tariff_excel(sel_country, wt_gms, fuel_pct, export_tariff_df, export_comp_df)
+    pdf_bytes = generate_tariff_pdf(sel_country, wt_gms, fuel_pct, export_tariff_df, export_comp_df)
+
+    dl1, dl2, _ = st.columns([1.3, 1.3, 2.4])
+    with dl1:
+        st.download_button(
+            label="📥 Download Tariff as Excel (.xlsx)",
+            data=excel_bytes,
+            file_name=f"India_Post_Tariff_{safe_country}_{wt_gms}g.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+    with dl2:
+        st.download_button(
+            label="📄 Download Tariff as PDF (.pdf)",
+            data=pdf_bytes,
+            file_name=f"India_Post_Tariff_{safe_country}_{wt_gms}g.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+        )
 
 cat_opts = ["All Categories", "EMS Speed Post — Documents", "EMS Speed Post — Merchandise", "International Air Parcel", "International Tracked Packet (ITPS)", "India Post Global Express (IPGX)"]
 

@@ -13,15 +13,15 @@ st.markdown(
         .stApp { background: linear-gradient(180deg, #FAF6EE 0%, #F4EFE4 100%); color: #1F1F1F; }
         .indiapost-banner {
             background: linear-gradient(135deg, #CE2029 0%, #9E141B 100%);
-            border-bottom: 5px solid #FFCC00; border-radius: 10px; padding: 18px 24px; margin-bottom: 18px;
-            box-shadow: 0 4px 14px rgba(206, 32, 41, 0.20); display: flex; align-items: center; justify-content: space-between;
+            border-bottom: 4px solid #FFCC00; border-radius: 8px; padding: 12px 20px; margin-bottom: 16px;
+            box-shadow: 0 3px 10px rgba(206, 32, 41, 0.16);
         }
-        .indiapost-banner h1 { color: #FFFFFF !important; font-size: 1.75rem !important; margin: 0 !important; font-weight: 800 !important; }
-        .indiapost-banner p { color: #FFCC00 !important; font-size: 0.98rem !important; margin: 4px 0 0 0 !important; font-weight: 600 !important; }
-        .indiapost-badge {
-            background-color: #FFCC00; color: #8B0000; font-weight: 800; padding: 8px 14px; border-radius: 6px;
-            font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.5px; border: 1px solid #FFFFFF;
-            text-align: right; line-height: 1.4;
+        .indiapost-banner h1 { color: #FFFFFF !important; font-size: 1.45rem !important; margin: 0 !important; font-weight: 800 !important; letter-spacing: 0.2px; }
+        .indiapost-footer {
+            margin-top: 28px; padding: 12px 18px; border-top: 3px solid #FFCC00;
+            background-color: #FFFDF5; border-radius: 8px; text-align: center;
+            color: #8B0000; font-weight: 700; font-size: 0.88rem;
+            box-shadow: 0 2px 8px rgba(158, 20, 27, 0.06);
         }
         .login-card-header {
             background: linear-gradient(180deg, #FFFFFF 0%, #FFFDF5 100%); border: 2px solid #FFCC00;
@@ -94,14 +94,17 @@ def set_ipgx_fuel(val):
         json.dump({"fuel_pct": float(val)}, f)
 
 
+def render_footer():
+    st.markdown(
+        '<div class="indiapost-footer">International Business Centre, O/o The Director, Foreign Post, Chennai 600001</div>',
+        unsafe_allow_html=True,
+    )
+
+
 st.markdown(
     """
     <div class="indiapost-banner">
-        <div>
-            <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
-            <p>Dak Ghar Niryat Kendra • Live Postage, Service Availability & Delay Watchlist</p>
-        </div>
-        <div class="indiapost-badge">International Business Centre,<br>O/o The Director<br>Foreign Post,<br>Chennai 600001</div>
+        <h1>📮 INDIA POST — International Mails Tariff Portal</h1>
     </div>
     """,
     unsafe_allow_html=True,
@@ -134,6 +137,7 @@ if st.session_state.authenticated_role not in ["Customer", "Booking Counter PA",
                     st.rerun()
                 else:
                     st.error(f"Incorrect password for {selected_type}.")
+    render_footer()
     st.stop()
 
 IPGX_SLABS = [
@@ -273,6 +277,7 @@ def popup_delay(country_name, delay_df):
 
 if not os.path.exists(EXCEL_FILE):
     st.error(f"Missing workbook `{EXCEL_FILE}` in the app folder.")
+    render_footer()
     st.stop()
 
 df_countries, df_avail, df_delay = load_data(EXCEL_FILE)
@@ -499,3 +504,5 @@ if is_sup:
         st.divider()
         with open(EXCEL_FILE, "rb") as fx:
             st.download_button("📥 Download Updated Master Excel (.xlsx)", data=fx, file_name=EXCEL_FILE, mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+render_footer()

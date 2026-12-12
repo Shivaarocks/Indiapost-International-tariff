@@ -2326,7 +2326,6 @@ if is_fpo:
         with st.expander("🛫 View LEG 1 & LEG 2 Airline Sector Master Data"):
             st.dataframe(leg_master_df, use_container_width=True, hide_index=True)
 
-        render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="fpo_route_tab")
 
 if is_sup:
     with tab_admin:

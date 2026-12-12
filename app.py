@@ -186,7 +186,6 @@ def derive_effective_routing_path(conn_type, direct_mode, transit_country, leg1_
             return "Ramp Transfer via Delhi (DEL)"
         return "Direct from Chennai (MAA)"
 
-    # Indirect / Transit via Other Country: inspect LEG 1, LEG 2 & Transit Country for BOM/DEL gateway
     combined = f"{transit_country} {leg1_str} {leg2_str}".upper()
     has_bom = any(tok in combined for tok in ["MUMBAI", "(BOM)", "BOM →", "→ BOM", "BOM-"])
     has_del = any(tok in combined for tok in ["DELHI", "(DEL)", "DEL →", "→ DEL", "DEL-"])
@@ -418,7 +417,6 @@ def generate_routing_excel(summary_df, full_routing_df, leg_master_df, generated
                 max_len = max(max_len, len(str(cell.value)))
         ws.column_dimensions[col_letter].width = max(15, min(max_len + 4, 34))
 
-    # Sheet 2: LEG 1 & LEG 2 Master Data
     if leg_master_df is not None and not leg_master_df.empty:
         ws_leg = wb.create_sheet(title="LEG 1 & LEG 2 Master")
         l_end = openpyxl.utils.get_column_letter(len(leg_master_df.columns))
@@ -643,8 +641,15 @@ def build_comparison(country_name, services, fuel_pct):
     return pd.DataFrame(rows)
 
 
-def build_all_countries_tariff_df(df_countries, df_avail, weight_gms, fuel_pct, is_cust_role):
-    """Generates a complete tariff table across ALL destinations and ALL 5 service categories for the chosen weight."""
+def build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct):
+    """
+    Generates the Complete Postal Tariff across ALL destinations and ALL 5 categories
+    with weight slabs: 250g, 500g, 1000g, and steps of 1000g up to each service's maximum weight
+    (up to 35 kg for EMS/Air Parcel/ITPS and up to 300 kg for IPGX).
+    """
+    weight_steps_g = [250, 500, 1000] + list(range(2000, 35001, 1000))
+    ipgx_extra_steps_g = list(range(40000, 300001, 10000))  # 40 kg to 300 kg in 10 kg increments for compact display, or 1000g steps up to 35kg
+
     avail_lookup = {}
     for _, arow in df_avail.iterrows():
         cname = str(arow["Country / Destination"]).strip()
@@ -666,53 +671,41 @@ def build_all_countries_tariff_df(df_countries, df_avail, weight_gms, fuel_pct, 
         for s_name, s_avail, s_base, s_addl, s_max_kg, s_slab_g in svc_defs:
             active = str(s_avail).strip() == "Yes"
             mkg = 0 if pd.isna(s_max_kg) else float(s_max_kg)
-            if not active:
-                status_t, postage_t = "Not Available / Suspended", "Service Unavailable"
-            elif mkg <= 0:
-                status_t, postage_t = "Available", "No Tariff Defined"
-            elif weight_gms > int(mkg * 1000):
-                status_t, postage_t = "Available", "Exceeds Max Weight"
-            else:
-                status_t = "Available"
-                slabs = max(1, math.ceil(weight_gms / s_slab_g))
-                postage_t = f"₹ {round(float(s_base) + (slabs - 1) * float(s_addl), 2):,.2f}"
+            max_g = int(mkg * 1000)
 
-            if is_cust_role:
-                rows.append({
-                    "Destination Country": cname,
-                    "Product / Service Category": s_name,
-                    "Final Postage (Incl. 18% GST)": postage_t,
-                    "Max Weight": f"{int(mkg)} Kg" if mkg > 0 else "—",
-                })
-            else:
-                rows.append({
-                    "Destination Country": cname,
-                    "Product / Service Category": s_name,
-                    "Master Service Status": status_t,
-                    "Final Postage (Incl. 18% GST)": postage_t,
-                    "Base / Slab (Incl. GST)": f"₹ {float(s_base):,.2f}" if mkg > 0 else "—",
-                    "Addl. Slab / Fuel (Incl. GST)": f"₹ {float(s_addl):,.2f}" if mkg > 0 else "—",
-                    "Max Weight": f"{int(mkg)} Kg" if mkg > 0 else "—",
-                })
+            row_dict = {
+                "Destination Country": cname,
+                "Product / Service Category": s_name,
+                "Service Status": "Available" if (active and mkg > 0) else "Unavailable",
+                "Max Weight": f"{int(mkg)} Kg" if mkg > 0 else "—",
+            }
 
-        icov, istat, _, ibase, ifuel, ifinal = calc_ipgx(cname, weight_gms, fuel_pct)
-        if is_cust_role:
-            rows.append({
-                "Destination Country": cname,
-                "Product / Service Category": "India Post Global Express (IPGX)",
-                "Final Postage (Incl. 18% GST)": ifinal,
-                "Max Weight": "300 Kg" if icov else "—",
-            })
-        else:
-            rows.append({
-                "Destination Country": cname,
-                "Product / Service Category": "India Post Global Express (IPGX)",
-                "Master Service Status": istat,
-                "Final Postage (Incl. 18% GST)": ifinal,
-                "Base / Slab (Incl. GST)": ibase,
-                "Addl. Slab / Fuel (Incl. GST)": ifuel,
-                "Max Weight": "300 Kg" if icov else "—",
-            })
+            for wg in weight_steps_g:
+                col_lbl = f"{wg}g" if wg < 1000 else f"{wg // 1000} Kg"
+                if not active or mkg <= 0 or wg > max_g:
+                    row_dict[col_lbl] = "—"
+                else:
+                    slabs = max(1, math.ceil(wg / s_slab_g))
+                    amt = round(float(s_base) + (slabs - 1) * float(s_addl), 2)
+                    row_dict[col_lbl] = f"₹ {amt:,.2f}"
+            rows.append(row_dict)
+
+        # IPGX Category (250g, 500g, 1 Kg .. 35 Kg)
+        ipgx_cov, _, _, _, _, _ = calc_ipgx(cname, 500, fuel_pct)
+        ipgx_row = {
+            "Destination Country": cname,
+            "Product / Service Category": "India Post Global Express (IPGX)",
+            "Service Status": "Available" if ipgx_cov else "Not Covered",
+            "Max Weight": "300 Kg" if ipgx_cov else "—",
+        }
+        for wg in weight_steps_g:
+            col_lbl = f"{wg}g" if wg < 1000 else f"{wg // 1000} Kg"
+            if not ipgx_cov:
+                ipgx_row[col_lbl] = "—"
+            else:
+                _, _, _, _, _, amt_str = calc_ipgx(cname, wg, fuel_pct)
+                ipgx_row[col_lbl] = amt_str
+        rows.append(ipgx_row)
 
     return pd.DataFrame(rows)
 
@@ -721,12 +714,12 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
     buf = io.BytesIO()
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "All Categories Tariff" if is_all_destinations else "Tariff Quote"
+    ws.title = "Complete Tariff Schedule" if is_all_destinations else "Tariff Quote"
 
     red_fill = PatternFill(start_color="CE2029", end_color="CE2029", fill_type="solid")
     gold_fill = PatternFill(start_color="FFCC00", end_color="FFCC00", fill_type="solid")
     cream_fill = PatternFill(start_color="FFFDF5", end_color="FFFDF5", fill_type="solid")
-    white_font = Font(color="FFFFFF", bold=True, size=11)
+    white_font = Font(color="FFFFFF", bold=True, size=10)
     maroon_font = Font(color="8B0000", bold=True, size=10)
     thin = Side(style="thin", color="D9C9A3")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
@@ -734,7 +727,7 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
     num_cols = max(len(tariff_df.columns), len(comp_df.columns) if comp_df is not None else 4)
     end_col_letter = openpyxl.utils.get_column_letter(num_cols)
 
-    scope_label = "All Destinations & All Categories" if is_all_destinations else country_name
+    scope_label = "All Destinations & All Categories (250g, 500g, 1 Kg – 35 Kg)" if is_all_destinations else country_name
     ws.merge_cells(f"A1:{end_col_letter}1")
     ws["A1"] = f"INDIA POST — International Mails Tariff Schedule ({scope_label})"
     ws["A1"].fill = red_fill
@@ -742,8 +735,13 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
     ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
     ws.row_dimensions[1].height = 26
 
+    sub_text = (
+        f"Scope: All Destinations & All Categories | Slabs: 250g, 500g, 1 Kg to Max Weight (1 Kg steps) | All Rates Incl. 18% GST | Report Generated on: {generated_ts}"
+        if is_all_destinations
+        else f"Destination: {country_name} | Weight: {weight_gms} g ({weight_gms/1000:.3f} kg) | All Rates Incl. 18% GST | Report Generated on: {generated_ts}"
+    )
     ws.merge_cells(f"A2:{end_col_letter}2")
-    ws["A2"] = f"Scope: {scope_label} | Weight: {weight_gms} g ({weight_gms/1000:.3f} kg) | All Rates Incl. 18% GST | Report Generated on: {generated_ts}"
+    ws["A2"] = sub_text
     ws["A2"].fill = gold_fill
     ws["A2"].font = maroon_font
     ws.row_dimensions[2].height = 20
@@ -795,7 +793,10 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
         for cell in col:
             if cell.row not in (1, 2) and cell.value:
                 max_len = max(max_len, len(str(cell.value)))
-        ws.column_dimensions[col_letter].width = max(16, min(max_len + 4, 36))
+        ws.column_dimensions[col_letter].width = max(13, min(max_len + 3, 32))
+
+    if is_all_destinations:
+        ws.freeze_panes = "E5"
 
     wb.save(buf)
     buf.seek(0)
@@ -804,52 +805,74 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
 
 def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_ts, is_all_destinations=False):
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=20, rightMargin=20, topMargin=20, bottomMargin=20)
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=14, rightMargin=14, topMargin=16, bottomMargin=16)
     styles = getSampleStyleSheet()
 
-    title_style = ParagraphStyle("IPTitle", parent=styles["Heading1"], fontSize=13.5, textColor=colors.HexColor("#CE2029"), spaceAfter=4)
-    sub_style = ParagraphStyle("IPSub", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#5C4500"), spaceAfter=8)
-    sec_style = ParagraphStyle("IPSec", parent=styles["Heading2"], fontSize=10.5, textColor=colors.HexColor("#9E141B"), spaceBefore=8, spaceAfter=5)
-    cell_style = ParagraphStyle("IPCell", parent=styles["Normal"], fontSize=7.8, leading=9.8)
-    hdr_style = ParagraphStyle("IPHdr", parent=styles["Normal"], fontSize=7.8, leading=9.8, textColor=colors.white, fontName="Helvetica-Bold")
-    foot_style = ParagraphStyle("IPFoot", parent=styles["Normal"], fontSize=8.5, textColor=colors.HexColor("#8B0000"), alignment=1, spaceBefore=10)
+    title_style = ParagraphStyle("IPTitle", parent=styles["Heading1"], fontSize=12.5, textColor=colors.HexColor("#CE2029"), spaceAfter=3)
+    sub_style = ParagraphStyle("IPSub", parent=styles["Normal"], fontSize=8.5, textColor=colors.HexColor("#5C4500"), spaceAfter=7)
+    sec_style = ParagraphStyle("IPSec", parent=styles["Heading2"], fontSize=10, textColor=colors.HexColor("#9E141B"), spaceBefore=7, spaceAfter=4)
+    foot_style = ParagraphStyle("IPFoot", parent=styles["Normal"], fontSize=8, textColor=colors.HexColor("#8B0000"), alignment=1, spaceBefore=8)
 
-    scope_label = "All Destinations & All Categories" if is_all_destinations else country_name
+    scope_label = "All Destinations & All Categories (250g, 500g, 1 Kg – 35 Kg)" if is_all_destinations else country_name
+    sub_line = (
+        f"<b>Scope:</b> All Destinations & All Categories (250g, 500g, 1 Kg to Max Weight in 1 Kg steps) &nbsp;|&nbsp; "
+        f"All tariffs inclusive of 18% GST &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}"
+        if is_all_destinations
+        else f"<b>Destination:</b> {country_name} &nbsp;|&nbsp; <b>Weight:</b> {weight_gms} g ({weight_gms/1000:.3f} kg) &nbsp;|&nbsp; "
+             f"All tariffs inclusive of 18% GST &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}"
+    )
+
     story = [
         Paragraph(f"INDIA POST — International Mails Tariff Schedule ({scope_label})", title_style),
-        Paragraph(
-            f"<b>Scope:</b> {scope_label} &nbsp;|&nbsp; <b>Weight:</b> {weight_gms} g ({weight_gms/1000:.3f} kg) &nbsp;|&nbsp; "
-            f"All tariffs inclusive of 18% GST &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}",
-            sub_style,
-        ),
+        Paragraph(sub_line, sub_style),
     ]
 
-    def df_to_rl_table(df_in):
-        data = [[Paragraph(str(c).replace("₹", "Rs."), hdr_style) for c in df_in.columns]]
-        for row in df_in.itertuples(index=False):
-            data.append([Paragraph(str(v).replace("₹", "Rs."), cell_style) for v in row])
-        avail_w = landscape(A4)[0] - 40
-        col_w = [avail_w / len(df_in.columns)] * len(df_in.columns)
+    avail_w = landscape(A4)[0] - 28
+
+    def build_rl_table_chunk(df_slice, custom_widths=None, font_sz=7.5):
+        c_style = ParagraphStyle("IPCellDyn", parent=styles["Normal"], fontSize=font_sz, leading=font_sz + 1.8)
+        h_style = ParagraphStyle("IPHdrDyn", parent=styles["Normal"], fontSize=font_sz, leading=font_sz + 1.8, textColor=colors.white, fontName="Helvetica-Bold")
+        data = [[Paragraph(str(c).replace("₹", "Rs."), h_style) for c in df_slice.columns]]
+        for row in df_slice.itertuples(index=False):
+            data.append([Paragraph(str(v).replace("₹", "Rs."), c_style) for v in row])
+        col_w = custom_widths if custom_widths else ([avail_w / len(df_slice.columns)] * len(df_slice.columns))
         tbl = Table(data, colWidths=col_w, repeatRows=1)
         tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#CE2029")),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFFDF5")]),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D9C9A3")),
+            ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#D9C9A3")),
             ("LINEABOVE", (0, 0), (-1, 0), 2, colors.HexColor("#FFCC00")),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ("LEFTPADDING", (0, 0), (-1, -1), 4),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
         ]))
         return tbl
 
-    story.append(df_to_rl_table(tariff_df))
+    if is_all_destinations:
+        # Split wide weight columns into 2 clean landscape parts so every slab (250g..35kg) is legible
+        id_cols = ["Destination Country", "Product / Service Category", "Service Status", "Max Weight"]
+        all_slab_cols = [c for c in tariff_df.columns if c not in id_cols]
+        part1_slabs = all_slab_cols[:19]   # 250g, 500g, 1 Kg .. 17 Kg
+        part2_slabs = all_slab_cols[19:]   # 18 Kg .. 35 Kg
 
-    if comp_df is not None and not comp_df.empty:
-        story.append(Spacer(1, 8))
-        story.append(Paragraph(f"Service-Wise Rate Comparison Chart — {country_name} (Incl. 18% GST)", sec_style))
-        story.append(df_to_rl_table(comp_df))
+        story.append(Paragraph("Part 1: Weight Slabs 250g, 500g & 1 Kg to 17 Kg (Incl. 18% GST)", sec_style))
+        df_p1 = tariff_df[id_cols + part1_slabs]
+        w_p1 = [avail_w * 0.11, avail_w * 0.13, avail_w * 0.06, avail_w * 0.05] + [(avail_w * 0.65) / len(part1_slabs)] * len(part1_slabs)
+        story.append(build_rl_table_chunk(df_p1, custom_widths=w_p1, font_sz=5.6))
+
+        story.append(Spacer(1, 10))
+        story.append(Paragraph("Part 2: Weight Slabs 18 Kg to 35 Kg (Incl. 18% GST)", sec_style))
+        df_p2 = tariff_df[id_cols + part2_slabs]
+        w_p2 = [avail_w * 0.11, avail_w * 0.13, avail_w * 0.06, avail_w * 0.05] + [(avail_w * 0.65) / len(part2_slabs)] * len(part2_slabs)
+        story.append(build_rl_table_chunk(df_p2, custom_widths=w_p2, font_sz=5.6))
+    else:
+        story.append(build_rl_table_chunk(tariff_df, font_sz=8.2))
+        if comp_df is not None and not comp_df.empty:
+            story.append(Spacer(1, 8))
+            story.append(Paragraph(f"Service-Wise Rate Comparison Chart — {country_name} (Incl. 18% GST)", sec_style))
+            story.append(build_rl_table_chunk(comp_df, font_sz=8.0))
 
     story.append(
         Paragraph(
@@ -862,49 +885,49 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
     return buf.getvalue()
 
 
-def render_all_categories_tariff_export_bar(df_countries, df_avail, weight_gms, fuel_pct, is_cust_role, key_prefix):
-    """Renders universal Excel, CSV, and PDF download buttons for all destinations & all postal categories."""
+def render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix):
+    """Renders universal Excel, CSV, and PDF download buttons for the complete multi-slab postal tariff across all destinations & categories."""
     st.divider()
-    st.markdown("#### 📦 Download Complete Postal Tariff (All Categories & All Destinations)")
+    st.markdown("#### 📦 Download Complete Postal Tariff (All Destinations & All Categories: 250g, 500g, 1 Kg – Max Weight)")
     st.caption(
-        f"Exports all 5 postal categories (EMS Documents, EMS Merchandise, Air Parcel, ITPS, and IPGX) across all "
-        f"{len(df_countries)} destinations for {weight_gms} g ({weight_gms / 1000:.3f} kg) in Excel, CSV, and PDF formats."
+        f"Exports the complete tariff schedule across all {len(df_countries)} destinations and all 5 postal categories "
+        "(EMS Documents, EMS Merchandise, Air Parcel, ITPS, and IPGX) for 250g, 500g, 1 Kg, and every 1 Kg step up to the maximum weight."
     )
-    all_tariff_df = build_all_countries_tariff_df(df_countries, df_avail, weight_gms, fuel_pct, is_cust_role)
+    complete_df = build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct)
     ts_now = get_ist_timestamp()
 
-    all_excel_bytes = generate_tariff_excel("All_Destinations", weight_gms, all_tariff_df, None, ts_now, is_all_destinations=True)
-    all_csv_bytes = all_tariff_df.to_csv(index=False).encode("utf-8-sig")
+    all_excel_bytes = generate_tariff_excel("All_Destinations", 0, complete_df, None, ts_now, is_all_destinations=True)
+    all_csv_bytes = complete_df.to_csv(index=False).encode("utf-8-sig")
 
     b1, b2, b3 = st.columns(3)
     with b1:
         st.download_button(
-            label="📥 Download All Categories (Excel .xlsx)",
+            label="📥 Download Complete Tariff (Excel .xlsx)",
             data=all_excel_bytes,
-            file_name=f"India_Post_All_Categories_Tariff_{weight_gms}g.xlsx",
+            file_name="India_Post_Complete_Tariff_All_Destinations_250g_to_Max.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
-            key=f"{key_prefix}_all_xlsx",
+            key=f"{key_prefix}_complete_xlsx",
         )
     with b2:
         st.download_button(
-            label="📊 Download All Categories (CSV .csv)",
+            label="📊 Download Complete Tariff (CSV .csv)",
             data=all_csv_bytes,
-            file_name=f"India_Post_All_Categories_Tariff_{weight_gms}g.csv",
+            file_name="India_Post_Complete_Tariff_All_Destinations_250g_to_Max.csv",
             mime="text/csv",
             use_container_width=True,
-            key=f"{key_prefix}_all_csv",
+            key=f"{key_prefix}_complete_csv",
         )
     with b3:
         if HAS_REPORTLAB:
-            all_pdf_bytes = generate_tariff_pdf("All_Destinations", weight_gms, all_tariff_df, None, ts_now, is_all_destinations=True)
+            all_pdf_bytes = generate_tariff_pdf("All_Destinations", 0, complete_df, None, ts_now, is_all_destinations=True)
             st.download_button(
-                label="📄 Download All Categories (PDF .pdf)",
+                label="📄 Download Complete Tariff (PDF .pdf)",
                 data=all_pdf_bytes,
-                file_name=f"India_Post_All_Categories_Tariff_{weight_gms}g.pdf",
+                file_name="India_Post_Complete_Tariff_All_Destinations_250g_to_Max.pdf",
                 mime="application/pdf",
                 use_container_width=True,
-                key=f"{key_prefix}_all_pdf",
+                key=f"{key_prefix}_complete_pdf",
             )
         else:
             st.info("Add `reportlab` to `requirements.txt` for PDF.")
@@ -1115,6 +1138,8 @@ with tab_calc:
         st.dataframe(full_df, use_container_width=True, hide_index=True)
         st.caption(f"Staff View ({role}) • Active IPGX Weekly Fuel Surcharge Applied: {fuel_pct:.1f}% (Configured by Supervisor).")
 
+    # 1. Particular Weight Quote Export (Excel, CSV & PDF)
+    st.markdown(f"#### 🧾 Download Quote for Selected Destination & Weight ({sel_country} — {wt_gms} g)")
     generated_ts = get_ist_timestamp()
     safe_country = sel_country.replace(" ", "_")
     excel_bytes = generate_tariff_excel(sel_country, wt_gms, export_tariff_df, export_comp_df, generated_ts)
@@ -1150,7 +1175,8 @@ with tab_calc:
         else:
             st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
 
-    render_all_categories_tariff_export_bar(df_countries, df_avail, wt_gms, fuel_pct, is_cust, key_prefix="calc_tab")
+    # 2. Complete Postal Tariff Export across All Destinations & Categories (250g, 500g, 1 Kg .. Max Weight)
+    render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="calc_tab")
 
 cat_opts = ["All Categories", "EMS Speed Post — Documents", "EMS Speed Post — Merchandise", "International Air Parcel", "International Tracked Packet (ITPS)", "India Post Global Express (IPGX)"]
 
@@ -1162,7 +1188,7 @@ if is_pa:
             st.success("No active delivery delays reported.")
         else:
             st.dataframe(act_only[["Country / Destination ▼", "Affected Product / Category ▼", "Delay Status ▼", "Reason / Operational Remarks", "Est. Delay (Days)"]], use_container_width=True, hide_index=True)
-        render_all_categories_tariff_export_bar(df_countries, df_avail, wt_gms, fuel_pct, is_cust, key_prefix="pa_tab")
+        render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="pa_tab")
 
 if is_fpo:
     with tab_fpo:
@@ -1187,7 +1213,7 @@ if is_fpo:
             st.rerun()
         with open(EXCEL_FILE, "rb") as fx:
             st.download_button("📥 Download Updated Master Excel (.xlsx)", data=fx, file_name=EXCEL_FILE, mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        render_all_categories_tariff_export_bar(df_countries, df_avail, wt_gms, fuel_pct, is_cust, key_prefix="fpo_delay_tab")
+        render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="fpo_delay_tab")
 
     with tab_fpo_routing:
         st.subheader("✈️ International Mail Routing & Airline Connectivity")
@@ -1203,8 +1229,8 @@ if is_fpo:
         ramp_bom_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Mumbai (BOM)"])
         ramp_del_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Delhi (DEL)"])
 
-        via_bom_count = len(transit_df[transit_df["Routing Classification"].str.contains("Via Mumbai \(BOM\)", na=False)])
-        via_del_count = len(transit_df[transit_df["Routing Classification"].str.contains("Via Delhi \(DEL\)", na=False)])
+        via_bom_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Via Mumbai \(BOM\)", na=False)])
+        via_del_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Via Delhi \(DEL\)", na=False)])
         via_foreign_count = len(transit_df[transit_df["Routing Classification"].str.contains("Foreign", na=False)])
 
         closed_transit_count = len(transit_df[transit_df["Transit Type"] == "Closed Transit"])
@@ -1356,9 +1382,9 @@ if is_fpo:
         elif r_filter == "All Direct & Ramp Transfer":
             filtered_routing = filtered_routing[filtered_routing["Connectivity Type"] == "Direct"]
         elif r_filter == "Via Mumbai (BOM) (LEG 1 + LEG 2)":
-            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains("Via Mumbai \(BOM\)", na=False)]
+            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Via Mumbai \(BOM\)", na=False)]
         elif r_filter == "Via Delhi (DEL) (LEG 1 + LEG 2)":
-            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains("Via Delhi \(DEL\)", na=False)]
+            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Via Delhi \(DEL\)", na=False)]
         elif r_filter == "Via Foreign Transit Country":
             filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains("Foreign", na=False)]
         elif r_filter == "Transit — Closed Transit":
@@ -1377,7 +1403,7 @@ if is_fpo:
         with st.expander("🛫 View LEG 1 & LEG 2 Airline Sector Master Data"):
             st.dataframe(leg_master_df, use_container_width=True, hide_index=True)
 
-        render_all_categories_tariff_export_bar(df_countries, df_avail, wt_gms, fuel_pct, is_cust, key_prefix="fpo_route_tab")
+        render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="fpo_route_tab")
 
 if is_sup:
     with tab_admin:
@@ -1679,6 +1705,6 @@ if is_sup:
         with open(EXCEL_FILE, "rb") as fx:
             st.download_button("📥 Download Updated Master Excel (.xlsx)", data=fx, file_name=EXCEL_FILE, mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
-        render_all_categories_tariff_export_bar(df_countries, df_avail, wt_gms, fuel_pct, is_cust, key_prefix="sup_admin_tab")
+        render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="sup_admin_tab")
 
 render_footer()

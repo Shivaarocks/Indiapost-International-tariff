@@ -536,7 +536,7 @@ def render_footer():
 if "authenticated_role" not in st.session_state:
     st.session_state.authenticated_role = None
 
-if st.session_state.authenticated_role not in ["Customer", "Booking Counter PA", "FPO User", "Supervisor"]:
+if st.session_state.authenticated_role not in ["Marketing Executive", "Booking Counter PA", "FPO User", "Supervisor"]:
     _, login_col, _ = st.columns([1.1, 1.5, 1.1])
     with login_col:
         st.markdown(
@@ -552,11 +552,11 @@ if st.session_state.authenticated_role not in ["Customer", "Booking Counter PA",
             '<p style="margin:0;color:#5C4500;font-size:0.92rem;font-weight:600;">Select your user category to enter the portal.</p></div>',
             unsafe_allow_html=True,
         )
-        selected_type = st.selectbox("Select User Type", ["Customer", "Booking Counter PA", "FPO User", "Supervisor"])
-        if selected_type == "Customer":
-            st.info("Public tariff lookup & rate comparison mode — no password required.")
-            if st.button("Enter Customer Portal →", use_container_width=True):
-                st.session_state.authenticated_role = "Customer"
+        selected_type = st.selectbox("Select User Type", ["Marketing Executive", "Booking Counter PA", "FPO User", "Supervisor"])
+        if selected_type == "Marketing Executive":
+            st.info("Marketing Executive tariff lookup & rate comparison mode — no password required.")
+            if st.button("Enter Marketing Executive Portal →", use_container_width=True):
+                st.session_state.authenticated_role = "Marketing Executive"
                 st.session_state.last_alerted_country = None
                 st.rerun()
         else:
@@ -1171,7 +1171,7 @@ df_countries, df_avail, df_delay = load_data(EXCEL_FILE)
 country_list = sorted(df_countries["Country_Name"].unique().tolist())
 
 role = st.session_state.authenticated_role
-is_cust, is_pa, is_fpo, is_sup = role == "Customer", role == "Booking Counter PA", role == "FPO User", role == "Supervisor"
+is_cust, is_pa, is_fpo, is_sup = role == "Marketing Executive", role == "Booking Counter PA", role == "FPO User", role == "Supervisor"
 
 bl, br = st.columns([4, 1])
 with bl:

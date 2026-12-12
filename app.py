@@ -643,6 +643,24 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
     export_df = routing_df[cols].copy()
+    # Set default Connectivity Type to "Direct" (and "Direct from Chennai (MAA)") for unconfigured rows in the bulk Excel template
+    for r_i in range(len(export_df)):
+        cur_conn = str(export_df.at[r_i, "Connectivity Type"]).strip()
+        cur_tc = str(export_df.at[r_i, "Transit Country"]).strip()
+        cur_l1 = str(export_df.at[r_i, "LEG 1 Airline & Sector"]).strip()
+        cur_l2 = str(export_df.at[r_i, "LEG 2 Airline & Sector"]).strip()
+        is_unconfigured_transit = (
+            cur_conn == "Transit via Other Country (LEG 1 + LEG 2)"
+            and cur_tc in ("", "—", "nan")
+            and cur_l1 in ("", "—", "nan")
+            and cur_l2 in ("", "—", "nan")
+        )
+        if is_unconfigured_transit:
+            export_df.at[r_i, "Connectivity Type"] = "Direct"
+            export_df.at[r_i, "Direct / Ramp Option"] = "Direct from Chennai (MAA)"
+            export_df.at[r_i, "Transit Country"] = "—"
+            export_df.at[r_i, "Transit Type"] = "—"
+            export_df.at[r_i, "Suspension Type"] = "—"
     for idx_zero, row in enumerate(export_df.itertuples(index=False)):
         r_idx = hdr_r + 1 + idx_zero
         for c_idx, val in enumerate(row, start=1):

@@ -462,8 +462,8 @@ def save_routing_data(df_routing):
 
 
 
-def build_routing_whatsapp_message(kpis, summary_df, generated_ts):
-    """Builds a WhatsApp-formatted summary of the live Routing Summary Dashboard."""
+def build_routing_dashboard_whatsapp_message(kpis, summary_df, generated_ts):
+    """Builds a WhatsApp-formatted message containing ONLY the Routing Summary Dashboard data."""
     lines = [
         "*INDIA POST — International Mail Routing Summary Dashboard*",
         f"*Total Destinations:* {kpis['total']} | *Direct/Ramp:* {kpis['direct']} | *Transit:* {kpis['transit']} | *Suspended:* {kpis['suspended']}",
@@ -475,31 +475,238 @@ def build_routing_whatsapp_message(kpis, summary_df, generated_ts):
         lines.append(f"• *{cat}*: {cnt}")
     lines.extend([
         "----------------------------------------",
-        f"_Generated on: {generated_ts}_",
+        f"_Report Generated on: {generated_ts}_",
         "_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_",
     ])
     return "\n".join(lines)
 
 
-def render_print_dashboard_button(btn_id="printRoutingDashBtn"):
-    """Renders a print button that triggers browser print dialog for the Routing Dashboard."""
-    html_code = f"""
+def build_routing_plan_whatsapp_message(kpis, full_routing_df, generated_ts):
+    """Builds a WhatsApp-formatted message containing the Routing Plan / Schedule across configured destinations."""
+    lines = [
+        "*INDIA POST — Complete International Mail Routing Plan*",
+        f"*Total Destinations:* {kpis['total']} | *Direct/Ramp:* {kpis['direct']} | *Transit:* {kpis['transit']} | *Suspended:* {kpis['suspended']}",
+        "----------------------------------------",
+    ]
+    for _, r in full_routing_df.iterrows():
+        dest = str(r["Destination"]).strip()
+        ctype = str(r["Connectivity Type"]).strip()
+        rclass = str(r["Routing Classification"]).strip()
+        l1 = str(r["LEG 1 Airline & Sector"]).strip()
+        l2 = str(r["LEG 2 Airline & Sector"]).strip()
+        tc = str(r["Transit Country"]).strip()
+        tt = str(r["Transit Type"]).strip()
+        st_type = str(r["Suspension Type"]).strip()
+
+        if ctype == "Suspended":
+            lines.append(f"• *{dest}*: SUSPENDED ({st_type})")
+        elif ctype == "Direct":
+            sec = l1 if l1 and l1 != "—" else rclass
+            if l2 and l2 != "—":
+                sec = f"{sec} → {l2}"
+            lines.append(f"• *{dest}*: {rclass} [{sec}]")
+        else:
+            hub = f" via {tc} ({tt})" if tc and tc != "—" else ""
+            sec = f" | {l1}" if l1 and l1 != "—" else ""
+            if l2 and l2 != "—":
+                sec += f" → {l2}"
+            lines.append(f"• *{dest}*: {rclass}{hub}{sec}")
+
+    lines.extend([
+        "----------------------------------------",
+        f"_Report Generated on: {generated_ts}_",
+        "_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_",
+    ])
+    return "\n".join(lines)
+
+
+def _df_to_clean_html_table(df_in):
+    """Converts a DataFrame into an India Post crimson-and-gold styled HTML table for dedicated clean printing."""
+    ths = "".join(f"<th>{c}</th>" for c in df_in.columns)
+    trs = []
+    for idx, row in enumerate(df_in.itertuples(index=False)):
+        bg = "#FFFFFF" if idx % 2 == 0 else "#FFFDF5"
+        tds = "".join(f"<td>{val if str(val).strip() else '—'}</td>" for val in row)
+        trs.append(f"<tr style='background:{bg};'>{tds}</tr>")
+    return f"<table><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>"
+
+
+def render_dedicated_print_button(
+    button_label,
+    report_title,
+    subtitle_line,
+    tables_html_list,
+    generated_ts,
+    btn_id,
+    bg_color="#CE2029",
+):
+    """
+    Renders a button that opens a dedicated, clean print window containing ONLY the chosen report
+    (either Dashboard Only OR Complete Routing Plan) without clutter from the rest of the Streamlit UI.
+    """
+    tables_joined = "<br/>".join(tables_html_list)
+    full_doc_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="utf-8"/>
+        <title>{report_title}</title>
+        <style>
+            @page {{ size: A4 landscape; margin: 12mm; }}
+            body {{ font-family: Arial, Helvetica, sans-serif; color: #1F1F1F; margin: 0; padding: 12px; }}
+            .banner {{
+                background: #CE2029; color: #FFFFFF; padding: 10px 16px;
+                border-bottom: 4px solid #FFCC00; border-radius: 6px; margin-bottom: 8px;
+                -webkit-print-color-adjust: exact; print-color-adjust: exact;
+            }}
+            .banner h1 {{ margin: 0; font-size: 16px; }}
+            .sub {{
+                background: #FFFDF0; border: 1px solid #FFCC00; color: #5C4500;
+                padding: 6px 12px; font-size: 11px; font-weight: bold; margin-bottom: 12px;
+                -webkit-print-color-adjust: exact; print-color-adjust: exact;
+            }}
+            h2 {{ color: #9E141B; font-size: 13px; border-left: 4px solid #FFCC00; padding-left: 8px; margin: 10px 0 6px 0; }}
+            table {{ width: 100%; border-collapse: collapse; font-size: 10.5px; margin-bottom: 12px; }}
+            th {{
+                background: #CE2029; color: #FFFFFF; font-weight: bold; padding: 6px 7px;
+                border: 1px solid #B51921; text-align: left;
+                -webkit-print-color-adjust: exact; print-color-adjust: exact;
+            }}
+            td {{ padding: 5px 7px; border: 1px solid #D9C9A3; vertical-align: top; }}
+            .footer {{
+                margin-top: 14px; padding-top: 8px; border-top: 2px solid #FFCC00;
+                text-align: center; color: #8B0000; font-size: 10.5px; font-weight: bold;
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="banner"><h1>📮 INDIA POST — {report_title}</h1></div>
+        <div class="sub">{subtitle_line} &nbsp;|&nbsp; Report Generated on: {generated_ts}</div>
+        {tables_joined}
+        <div class="footer">International Business Centre, O/o The Director, Foreign Post, Chennai 600001 &nbsp;|&nbsp; Report Generated on: {generated_ts}</div>
+    </body>
+    </html>
+    """
+    b64_html = base64.b64encode(full_doc_html.encode("utf-8")).decode("ascii")
+
+    widget_html = f"""
     <div style="font-family: sans-serif; margin-top: 2px;">
         <button id="{btn_id}" style="
-            width: 100%; padding: 9px 14px; background-color: #CE2029; color: #FFFFFF;
-            border: 2px solid #FFCC00; border-radius: 6px; font-weight: 700; font-size: 14px;
+            width: 100%; padding: 9px 12px; background-color: {bg_color}; color: #FFFFFF;
+            border: 2px solid #FFCC00; border-radius: 6px; font-weight: 700; font-size: 13.5px;
             cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
         ">
-            🖨️ Print Routing Dashboard
+            {button_label}
         </button>
     </div>
     <script>
         document.getElementById("{btn_id}").addEventListener("click", () => {{
-            window.parent.print();
+            const rawHtml = decodeURIComponent(escape(atob("{b64_html}")));
+            const printWin = window.open("", "_blank", "width=1100,height=780");
+            if (printWin) {{
+                printWin.document.open();
+                printWin.document.write(rawHtml);
+                printWin.document.close();
+                printWin.focus();
+                setTimeout(() => {{ printWin.print(); }}, 300);
+            }} else {{
+                window.parent.print();
+            }}
         }});
     </script>
     """
-    components.html(html_code, height=48)
+    components.html(widget_html, height=48)
+
+
+def render_routing_print_and_share_controls(kpis, summary_df, full_routing_df, leg_master_df, generated_ts, prefix):
+    """
+    Renders TWO SEPARATE Print & Share sections:
+      1. Routing Summary Dashboard Only (prints/shares ONLY the dashboard summary metrics & breakdown table)
+      2. Complete Routing Plan / Schedule (prints/shares the ENTIRE destination-wise routing schedule)
+    """
+    st.markdown("#### 🖨️ Print & 💬 Share Options (Dashboard Only vs. Entire Routing Plan)")
+    wa_num_col, _ = st.columns([1.6, 2.4])
+    with wa_num_col:
+        wa_mobile = st.text_input(
+            "Recipient WhatsApp Mobile (Optional, 10 digits)",
+            placeholder="e.g., 9840012345",
+            max_chars=12,
+            key=f"{prefix}_wa_mobile",
+        )
+    digits = "".join(ch for ch in wa_mobile if ch.isdigit())
+    wa_base = f"https://wa.me/91{digits}" if len(digits) == 10 else (f"https://wa.me/{digits}" if len(digits) > 10 else "https://wa.me/")
+
+    # Prepare WhatsApp URLs for Option A (Dashboard Only) and Option B (Entire Routing Plan)
+    dash_wa_msg = build_routing_dashboard_whatsapp_message(kpis, summary_df, generated_ts)
+    dash_wa_url = f"{wa_base}?text={urllib.parse.quote(dash_wa_msg)}"
+
+    plan_wa_msg = build_routing_plan_whatsapp_message(kpis, full_routing_df, generated_ts)
+    plan_wa_url = f"{wa_base}?text={urllib.parse.quote(plan_wa_msg)}"
+
+    # Build clean HTML tables for dedicated printing
+    dash_table_html = (
+        f"<h2>Routing Summary Dashboard (Total: {kpis['total']} | Direct/Ramp: {kpis['direct']} | Transit: {kpis['transit']} | Suspended: {kpis['suspended']})</h2>"
+        + _df_to_clean_html_table(summary_df)
+    )
+    full_plan_table_html = (
+        f"<h2>Complete Destination-Wise Airline Routing Schedule ({len(full_routing_df)} Destinations)</h2>"
+        + _df_to_clean_html_table(full_routing_df)
+    )
+
+    c_dash, c_plan = st.columns(2)
+    with c_dash:
+        st.markdown(
+            '<div style="background:#FFFDF2;border:1.5px solid #FFCC00;border-left:5px solid #CE2029;padding:10px 14px;border-radius:8px;margin-bottom:8px;">'
+            '<div style="font-weight:800;color:#CE2029;font-size:0.95rem;">1️⃣ Routing Summary Dashboard Only</div>'
+            '<div style="font-size:0.82rem;color:#5C4500;">Prints or shares <b>only</b> the Routing Summary Dashboard counts & pathway breakdown.</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        d_b1, d_b2 = st.columns(2)
+        with d_b1:
+            render_dedicated_print_button(
+                button_label="🖨️ Print Dashboard Only",
+                report_title="International Mail Routing Summary Dashboard",
+                subtitle_line=f"Total Destinations: {kpis['total']} | Direct/Ramp: {kpis['direct']} | Transit: {kpis['transit']} | Suspended: {kpis['suspended']}",
+                tables_html_list=[dash_table_html],
+                generated_ts=generated_ts,
+                btn_id=f"{prefix}_print_dash_only_btn",
+                bg_color="#CE2029",
+            )
+        with d_b2:
+            st.write("")
+            st.link_button(
+                "💬 Share Dashboard (WhatsApp)",
+                url=dash_wa_url,
+                use_container_width=True,
+            )
+
+    with c_plan:
+        st.markdown(
+            '<div style="background:#FFFDF2;border:1.5px solid #FFCC00;border-left:5px solid #9E141B;padding:10px 14px;border-radius:8px;margin-bottom:8px;">'
+            '<div style="font-weight:800;color:#9E141B;font-size:0.95rem;">2️⃣ Complete Routing Plan / Schedule</div>'
+            '<div style="font-size:0.82rem;color:#5C4500;">Prints or shares the <b>entire</b> destination-wise airline routing schedule (all destinations).</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        p_b1, p_b2 = st.columns(2)
+        with p_b1:
+            render_dedicated_print_button(
+                button_label="🖨️ Print Entire Routing Plan",
+                report_title="Complete International Mail Routing Schedule (All Destinations)",
+                subtitle_line=f"Origin Hub: Foreign Post Office, Chennai (MAA) | Total Destinations: {kpis['total']}",
+                tables_html_list=[dash_table_html, full_plan_table_html],
+                generated_ts=generated_ts,
+                btn_id=f"{prefix}_print_full_plan_btn",
+                bg_color="#9E141B",
+            )
+        with p_b2:
+            st.write("")
+            st.link_button(
+                "💬 Share Routing Plan (WhatsApp)",
+                url=plan_wa_url,
+                use_container_width=True,
+            )
 
 
 def build_routing_summary_dashboard(routing_df):
@@ -2014,6 +2221,8 @@ if is_fpo:
         st.markdown("#### 📊 Routing Summary Dashboard (Direct Chennai, Ramp BOM/DEL, Via BOM/DEL & Suspended)")
         st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
+        render_routing_print_and_share_controls(kpis, summary_df, routing_df, leg_master_df, get_ist_timestamp(), prefix="fpo")
+
         if not st.session_state.get("fpo_routing_export_ready", False):
             if st.button("⚡ Prepare All Destinations Routing Export (Excel & PDF)", key="fpo_prep_routing_btn"):
                 st.session_state["fpo_routing_export_ready"] = True
@@ -2491,45 +2700,16 @@ if is_sup:
         sk4.metric("Suspended Routes", f"{sup_kpis['suspended']}")
         st.dataframe(sup_summary_df, use_container_width=True, hide_index=True)
 
-        # Print, WhatsApp Share & Download Controls for Supervisor Routing Dashboard
+        # Separate Print & Share Controls: (1) Dashboard Only vs (2) Entire Routing Plan
         sup_dash_ts = get_ist_timestamp()
-        sup_wa_col1, sup_wa_col2, sup_print_col = st.columns([1.5, 1.4, 1.3])
-        with sup_wa_col1:
-            sup_wa_mobile = st.text_input(
-                "Share Dashboard via WhatsApp (Optional 10-digit Mobile)",
-                placeholder="e.g., 9840012345",
-                max_chars=12,
-                key="sup_dash_wa_mobile",
-            )
-        sup_dash_wa_msg = build_routing_whatsapp_message(sup_kpis, sup_summary_df, sup_dash_ts)
-        sup_dash_wa_enc = urllib.parse.quote(sup_dash_wa_msg)
-        sup_digits = "".join(ch for ch in sup_wa_mobile if ch.isdigit())
-        if len(sup_digits) == 10:
-            sup_dash_wa_url = f"https://wa.me/91{sup_digits}?text={sup_dash_wa_enc}"
-        elif len(sup_digits) > 10:
-            sup_dash_wa_url = f"https://wa.me/{sup_digits}?text={sup_dash_wa_enc}"
-        else:
-            sup_dash_wa_url = f"https://wa.me/?text={sup_dash_wa_enc}"
-
-        with sup_wa_col2:
-            st.write("")
-            st.write("")
-            st.link_button(
-                "💬 Share Dashboard on WhatsApp",
-                url=sup_dash_wa_url,
-                use_container_width=True,
-            )
-        with sup_print_col:
-            st.write("")
-            st.write("")
-            render_print_dashboard_button(btn_id="supPrintRoutingDashBtn")
+        sup_leg_df = load_leg_master()
+        render_routing_print_and_share_controls(sup_kpis, sup_summary_df, latest_routing_sup, sup_leg_df, sup_dash_ts, prefix="sup")
 
         if not st.session_state.get("sup_routing_export_ready", False):
             if st.button("⚡ Prepare Routing Dashboard Export (Excel & PDF)", key="sup_prep_routing_btn"):
                 st.session_state["sup_routing_export_ready"] = True
                 st.rerun()
         else:
-            sup_leg_df = load_leg_master()
             sup_route_xlsx = generate_routing_excel(sup_summary_df, latest_routing_sup, sup_leg_df, sup_dash_ts)
             s_dl1, s_dl2, _ = st.columns([1.5, 1.5, 2.0])
             with s_dl1:

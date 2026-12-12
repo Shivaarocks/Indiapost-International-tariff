@@ -314,8 +314,7 @@ def init_routing_db(country_list):
         conn.close()
 
 
-@st.cache_data(show_spinner=False)
-def load_leg_master_cached():
+def load_leg_master():
     conn = get_routing_db_conn()
     try:
         df = pd.read_sql_query(
@@ -336,10 +335,6 @@ def load_leg_master_cached():
         return df
     finally:
         conn.close()
-
-
-def load_leg_master():
-    return load_leg_master_cached()
 
 
 def save_leg_master(df_legs):
@@ -372,11 +367,10 @@ def save_leg_master(df_legs):
         conn.commit()
     finally:
         conn.close()
-    load_leg_master_cached.clear()
 
 
-@st.cache_data(show_spinner=False)
-def load_routing_data_cached():
+def load_routing_data(country_list):
+    """Real-time indexed SQLite lookup for destination airline routing records."""
     conn = get_routing_db_conn()
     try:
         df = pd.read_sql_query(
@@ -397,17 +391,11 @@ def load_routing_data_cached():
             """,
             conn,
         )
+        if country_list:
+            df = df[df["Destination"].isin(country_list)].reset_index(drop=True)
         return df
     finally:
         conn.close()
-
-
-def load_routing_data(country_list):
-    """Fast indexed SQLite lookup for destination airline routing records."""
-    df = load_routing_data_cached()
-    if country_list:
-        df = df[df["Destination"].isin(country_list)].reset_index(drop=True)
-    return df
 
 
 def save_routing_data(df_routing):
@@ -471,7 +459,134 @@ def save_routing_data(df_routing):
         conn.commit()
     finally:
         conn.close()
-    load_routing_data_cached.clear()
+
+
+
+def build_routing_whatsapp_message(kpis, summary_df, generated_ts):
+    """Builds a WhatsApp-formatted summary of the live Routing Summary Dashboard."""
+    lines = [
+        "*INDIA POST — International Mail Routing Summary Dashboard*",
+        f"*Total Destinations:* {kpis['total']} | *Direct/Ramp:* {kpis['direct']} | *Transit:* {kpis['transit']} | *Suspended:* {kpis['suspended']}",
+        "----------------------------------------",
+    ]
+    for _, row in summary_df.iterrows():
+        cat = str(row["Routing Category / Pathway Classification"]).strip()
+        cnt = row["Number of Destinations"]
+        lines.append(f"• *{cat}*: {cnt}")
+    lines.extend([
+        "----------------------------------------",
+        f"_Generated on: {generated_ts}_",
+        "_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_",
+    ])
+    return "\n".join(lines)
+
+
+def render_print_dashboard_button(btn_id="printRoutingDashBtn"):
+    """Renders a print button that triggers browser print dialog for the Routing Dashboard."""
+    html_code = f"""
+    <div style="font-family: sans-serif; margin-top: 2px;">
+        <button id="{btn_id}" style="
+            width: 100%; padding: 9px 14px; background-color: #CE2029; color: #FFFFFF;
+            border: 2px solid #FFCC00; border-radius: 6px; font-weight: 700; font-size: 14px;
+            cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
+        ">
+            🖨️ Print Routing Dashboard
+        </button>
+    </div>
+    <script>
+        document.getElementById("{btn_id}").addEventListener("click", () => {{
+            window.parent.print();
+        }});
+    </script>
+    """
+    components.html(html_code, height=48)
+
+
+def build_routing_summary_dashboard(routing_df):
+    """Computes live routing KPI counts and the Routing Summary Dashboard DataFrame."""
+    total_dest = len(routing_df)
+    direct_df = routing_df[routing_df["Connectivity Type"] == "Direct"]
+    transit_df = routing_df[routing_df["Connectivity Type"] == "Transit via Other Country (LEG 1 + LEG 2)"]
+    suspended_df = routing_df[routing_df["Connectivity Type"] == "Suspended"]
+
+    direct_maa_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Direct from Chennai (MAA)"])
+    ramp_bom_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Mumbai (BOM)"])
+    ramp_del_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Delhi (DEL)"])
+
+    via_bom_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Mumbai \(BOM\)", na=False)])
+    via_del_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Delhi \(DEL\)", na=False)])
+    via_foreign_count = len(transit_df[transit_df["Routing Classification"].str.contains("Foreign", na=False)])
+
+    closed_transit_count = len(transit_df[transit_df["Transit Type"] == "Closed Transit"])
+    open_transit_count = len(transit_df[transit_df["Transit Type"] == "Open Transit"])
+    temp_susp_count = len(suspended_df[suspended_df["Suspension Type"] == "Temporary Suspension"])
+    no_svc_susp_count = len(suspended_df[suspended_df["Suspension Type"] == "No Service Available"])
+
+    summary_rows = [
+        {
+            "Routing Category / Pathway Classification": "Direct from Chennai (MAA)",
+            "Number of Destinations": direct_maa_count,
+            "Operational Description": "Direct international uplift ex-Chennai Airport (MAA)",
+        },
+        {
+            "Routing Category / Pathway Classification": "Ramp Transfer via Mumbai (BOM)",
+            "Number of Destinations": ramp_bom_count,
+            "Operational Description": "Direct airline-to-airline ramp transfer at Mumbai Gateway (BOM)",
+        },
+        {
+            "Routing Category / Pathway Classification": "Ramp Transfer via Delhi (DEL)",
+            "Number of Destinations": ramp_del_count,
+            "Operational Description": "Direct airline-to-airline ramp transfer at Delhi Gateway (DEL)",
+        },
+        {
+            "Routing Category / Pathway Classification": "Total Direct & Ramp Transfer Destinations",
+            "Number of Destinations": len(direct_df),
+            "Operational Description": "Combined Direct from Chennai + Ramp Transfer via Mumbai / Delhi",
+        },
+        {
+            "Routing Category / Pathway Classification": "Transit Routing — Via Mumbai (BOM) (LEG 1 + LEG 2)",
+            "Number of Destinations": via_bom_count,
+            "Operational Description": "Routed via Mumbai (BOM) hub based on LEG 1 / LEG 2 sector mapping",
+        },
+        {
+            "Routing Category / Pathway Classification": "Transit Routing — Via Delhi (DEL) (LEG 1 + LEG 2)",
+            "Number of Destinations": via_del_count,
+            "Operational Description": "Routed via Delhi (DEL) hub based on LEG 1 / LEG 2 sector mapping",
+        },
+        {
+            "Routing Category / Pathway Classification": "Transit Routing — Via Foreign Transit Country (Closed / Open)",
+            "Number of Destinations": via_foreign_count,
+            "Operational Description": f"Intermediate foreign country hub (Closed Transit: {closed_transit_count} | Open Transit: {open_transit_count})",
+        },
+        {
+            "Routing Category / Pathway Classification": "Total Transit via Other Country (LEG 1 + LEG 2) Destinations",
+            "Number of Destinations": len(transit_df),
+            "Operational Description": "All multi-leg destinations routed via BOM, DEL, or foreign transit hub",
+        },
+        {
+            "Routing Category / Pathway Classification": "Suspended Routes — Temporary Suspension",
+            "Number of Destinations": temp_susp_count,
+            "Operational Description": "Route temporarily suspended due to airline/airspace/operational disruption",
+        },
+        {
+            "Routing Category / Pathway Classification": "Suspended Routes — No Service Available",
+            "Number of Destinations": no_svc_susp_count,
+            "Operational Description": "No international mail routing / airlift service currently available",
+        },
+        {
+            "Routing Category / Pathway Classification": "Total Suspended Routes",
+            "Number of Destinations": len(suspended_df),
+            "Operational Description": "Combined Suspended routes (Temporary Suspension + No Service Available)",
+        },
+    ]
+    kpis = {
+        "total": total_dest,
+        "direct": len(direct_df),
+        "transit": len(transit_df),
+        "suspended": len(suspended_df),
+    }
+    return kpis, pd.DataFrame(summary_rows)
+
 
 def generate_routing_template_excel(routing_df, leg_master_df, country_list):
     """Generates a pre-populated Excel template (.xlsx) with dropdown validations for Routing Configuration and LEG 1/LEG 2 Master."""
@@ -660,6 +775,7 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
     valid_countries_map = {c.strip().upper(): c for c in country_list}
     updated_df = current_routing_df.copy()
     updated_count = 0
+    changed_dests = []
     skipped_rows = []
 
     for _, row in df_up.iterrows():
@@ -672,20 +788,20 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
             continue
 
         raw_ctype = str(row.get("Connectivity Type", "") or "").strip()
-        if raw_ctype.lower().startswith("susp"):
+        raw_dmode = str(row.get("Direct / Ramp Option", row.get("Direct Mode", "")) or "").strip()
+        raw_tc = str(row.get("Transit Country", "") or "").strip()
+        raw_tt = str(row.get("Transit Type", "") or "").strip()
+        raw_st = str(row.get("Suspension Type", "") or "").strip()
+
+        if raw_ctype.lower().startswith("susp") or (raw_st in ["Temporary Suspension", "No Service Available"] and not raw_ctype.lower().startswith("direct")):
             ctype = "Suspended"
-        elif raw_ctype.lower().startswith("direct"):
+        elif raw_ctype.lower().startswith("direct") or (raw_dmode in DIRECT_MODE_OPTIONS and not raw_ctype.lower().startswith("susp")):
             ctype = "Direct"
         else:
             ctype = "Transit via Other Country (LEG 1 + LEG 2)"
 
         m = updated_df["Destination"] == canonical_dest
         updated_df.loc[m, "Connectivity Type"] = ctype
-
-        raw_dmode = str(row.get("Direct / Ramp Option", row.get("Direct Mode", "")) or "").strip()
-        raw_tc = str(row.get("Transit Country", "") or "").strip()
-        raw_tt = str(row.get("Transit Type", "") or "").strip()
-        raw_st = str(row.get("Suspension Type", "") or "").strip()
         raw_l1 = str(row.get("LEG 1 Airline & Sector", "") or "").strip()
         raw_l2 = str(row.get("LEG 2 Airline & Sector", "") or "").strip()
         raw_rem = str(row.get("Remarks", "") or "").strip()
@@ -729,6 +845,19 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
             updated_df.loc[m, "LEG 2 Airline & Sector"] = "" if raw_l2 == "—" else raw_l2
 
         updated_df.loc[m, "Remarks"] = raw_rem
+        old_row = current_routing_df.loc[m].iloc[0]
+        new_row = updated_df.loc[m].iloc[0]
+        if (
+            str(old_row["Connectivity Type"]) != str(new_row["Connectivity Type"])
+            or str(old_row["Direct / Ramp Option"]) != str(new_row["Direct / Ramp Option"])
+            or str(old_row["Transit Country"]) != str(new_row["Transit Country"])
+            or str(old_row["Transit Type"]) != str(new_row["Transit Type"])
+            or str(old_row["Suspension Type"]) != str(new_row["Suspension Type"])
+            or str(old_row["LEG 1 Airline & Sector"]) != str(new_row["LEG 1 Airline & Sector"])
+            or str(old_row["LEG 2 Airline & Sector"]) != str(new_row["LEG 2 Airline & Sector"])
+            or str(old_row["Remarks"]) != str(new_row["Remarks"])
+        ):
+            changed_dests.append(f"{canonical_dest} ({new_row['Connectivity Type']})")
         updated_count += 1
 
     # Also check if LEG_Master_Template sheet is present and has valid Sector Labels
@@ -749,7 +878,7 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
                 save_leg_master(clean_legs)
                 leg_updated = True
 
-    return updated_df, updated_count, skipped_rows, leg_updated
+    return updated_df, updated_count, skipped_rows, leg_updated, changed_dests
 
 
 def generate_routing_excel(summary_df, full_routing_df, leg_master_df, generated_ts):
@@ -1856,89 +1985,15 @@ if is_fpo:
         routing_df = load_routing_data(country_list)
         leg_master_df = load_leg_master()
 
-        total_dest = len(routing_df)
-        direct_df = routing_df[routing_df["Connectivity Type"] == "Direct"]
-        transit_df = routing_df[routing_df["Connectivity Type"] == "Transit via Other Country (LEG 1 + LEG 2)"]
-        suspended_df = routing_df[routing_df["Connectivity Type"] == "Suspended"]
-
-        direct_maa_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Direct from Chennai (MAA)"])
-        ramp_bom_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Mumbai (BOM)"])
-        ramp_del_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Delhi (DEL)"])
-
-        via_bom_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Via Mumbai \(BOM\)", na=False)])
-        via_del_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Via Delhi \(DEL\)", na=False)])
-        via_foreign_count = len(transit_df[transit_df["Routing Classification"].str.contains("Foreign", na=False)])
-
-        closed_transit_count = len(transit_df[transit_df["Transit Type"] == "Closed Transit"])
-        open_transit_count = len(transit_df[transit_df["Transit Type"] == "Open Transit"])
-        temp_susp_count = len(suspended_df[suspended_df["Suspension Type"] == "Temporary Suspension"])
-        no_svc_susp_count = len(suspended_df[suspended_df["Suspension Type"] == "No Service Available"])
+        kpis, summary_df = build_routing_summary_dashboard(routing_df)
 
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Total Destinations", f"{total_dest}")
-        m2.metric("Direct / Ramp Connectivity", f"{len(direct_df)}")
-        m3.metric("Transit via Other Country", f"{len(transit_df)}")
-        m4.metric("Suspended Routes", f"{len(suspended_df)}")
+        m1.metric("Total Destinations", f"{kpis['total']}")
+        m2.metric("Direct / Ramp Connectivity", f"{kpis['direct']}")
+        m3.metric("Transit via Other Country", f"{kpis['transit']}")
+        m4.metric("Suspended Routes", f"{kpis['suspended']}")
 
         st.markdown("#### 📊 Routing Summary Dashboard (Direct Chennai, Ramp BOM/DEL, Via BOM/DEL & Suspended)")
-        summary_rows = [
-            {
-                "Routing Category / Pathway Classification": "Direct from Chennai (MAA)",
-                "Number of Destinations": direct_maa_count,
-                "Operational Description": "Direct international uplift ex-Chennai Airport (MAA)",
-            },
-            {
-                "Routing Category / Pathway Classification": "Ramp Transfer via Mumbai (BOM)",
-                "Number of Destinations": ramp_bom_count,
-                "Operational Description": "Direct airline-to-airline ramp transfer at Mumbai Gateway (BOM)",
-            },
-            {
-                "Routing Category / Pathway Classification": "Ramp Transfer via Delhi (DEL)",
-                "Number of Destinations": ramp_del_count,
-                "Operational Description": "Direct airline-to-airline ramp transfer at Delhi Gateway (DEL)",
-            },
-            {
-                "Routing Category / Pathway Classification": "Total Direct & Ramp Transfer Destinations",
-                "Number of Destinations": len(direct_df),
-                "Operational Description": "Combined Direct from Chennai + Ramp Transfer via Mumbai / Delhi",
-            },
-            {
-                "Routing Category / Pathway Classification": "Transit Routing — Via Mumbai (BOM) (LEG 1 + LEG 2)",
-                "Number of Destinations": via_bom_count,
-                "Operational Description": "Routed via Mumbai (BOM) hub based on LEG 1 / LEG 2 sector mapping",
-            },
-            {
-                "Routing Category / Pathway Classification": "Transit Routing — Via Delhi (DEL) (LEG 1 + LEG 2)",
-                "Number of Destinations": via_del_count,
-                "Operational Description": "Routed via Delhi (DEL) hub based on LEG 1 / LEG 2 sector mapping",
-            },
-            {
-                "Routing Category / Pathway Classification": "Transit Routing — Via Foreign Transit Country (Closed / Open)",
-                "Number of Destinations": via_foreign_count,
-                "Operational Description": f"Intermediate foreign country hub (Closed Transit: {closed_transit_count} | Open Transit: {open_transit_count})",
-            },
-            {
-                "Routing Category / Pathway Classification": "Total Transit via Other Country (LEG 1 + LEG 2) Destinations",
-                "Number of Destinations": len(transit_df),
-                "Operational Description": "All multi-leg destinations routed via BOM, DEL, or foreign transit hub",
-            },
-            {
-                "Routing Category / Pathway Classification": "Suspended Routes — Temporary Suspension",
-                "Number of Destinations": temp_susp_count,
-                "Operational Description": "Route temporarily suspended due to airline/airspace/operational disruption",
-            },
-            {
-                "Routing Category / Pathway Classification": "Suspended Routes — No Service Available",
-                "Number of Destinations": no_svc_susp_count,
-                "Operational Description": "No international mail routing / airlift service currently available",
-            },
-            {
-                "Routing Category / Pathway Classification": "Total Suspended Routes",
-                "Number of Destinations": len(suspended_df),
-                "Operational Description": "Combined Suspended routes (Temporary Suspension + No Service Available)",
-            },
-        ]
-        summary_df = pd.DataFrame(summary_rows)
         st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
         if not st.session_state.get("fpo_routing_export_ready", False):
@@ -2023,9 +2078,9 @@ if is_fpo:
         elif r_filter == "All Direct & Ramp Transfer":
             filtered_routing = filtered_routing[filtered_routing["Connectivity Type"] == "Direct"]
         elif r_filter == "Via Mumbai (BOM) (LEG 1 + LEG 2)":
-            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Via Mumbai \(BOM\)", na=False)]
+            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Mumbai \(BOM\)", na=False)]
         elif r_filter == "Via Delhi (DEL) (LEG 1 + LEG 2)":
-            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Via Delhi \(DEL\)", na=False)]
+            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Delhi \(DEL\)", na=False)]
         elif r_filter == "Via Foreign Transit Country":
             filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains("Foreign", na=False)]
         elif r_filter == "Transit — Closed Transit":
@@ -2049,6 +2104,10 @@ if is_fpo:
 if is_sup:
     with tab_admin:
         st.subheader("Supervisor Operational Controls")
+        if st.session_state.get("sup_routing_confirm_msg"):
+            st.success(st.session_state["sup_routing_confirm_msg"], icon="✅")
+            st.toast(st.session_state["sup_routing_confirm_msg"], icon="✅")
+            st.session_state["sup_routing_confirm_msg"] = None
         st.markdown("### 1. Weekly IPGX Fuel Surcharge (%)")
         fc1, fc2 = st.columns([1.5, 3])
         afuel = fc1.number_input("Weekly IPGX Fuel Surcharge (%)", min_value=0.0, max_value=100.0, value=get_ipgx_fuel(), step=0.5)
@@ -2080,7 +2139,10 @@ if is_sup:
         )
         if st.button("💾 Save LEG 1 & LEG 2 Master Data", key="save_leg_master_btn"):
             save_leg_master(edited_leg_master)
-            st.success("LEG 1 & LEG 2 Master Data saved!")
+            valid_leg_cnt = len(edited_leg_master.dropna(subset=["Sector Label"]))
+            st.session_state["sup_routing_confirm_msg"] = (
+                f"LEG 1 & LEG 2 Master Data updated ({valid_leg_cnt} sector records saved to database)."
+            )
             st.rerun()
 
         st.divider()
@@ -2147,28 +2209,31 @@ if is_sup:
                     d_col1, d_col2 = st.columns(2)
                     with d_col1:
                         m1_pick = st.selectbox("Quick-Pick LEG 1 from Master (Optional)", leg1_master_opts, format_func=lambda x: "-- Custom / Keep Below --" if x == "" else x, key=f"mp_dir1_{sel_route_dest}")
+                        w_key_d1 = f"dir_leg1_{sel_route_dest}_{m1_pick}"
                         leg1_val = st.text_input(
                             "LEG 1 Sector (Chennai MAA → Mumbai/Delhi)",
                             value=m1_pick if m1_pick else cur_l1,
                             placeholder="e.g., Air India AI-571 (MAA → BOM)",
-                            key=f"dir_leg1_{sel_route_dest}",
+                            key=w_key_d1,
                         )
                     with d_col2:
                         cur_l2 = "" if existing_rec["LEG 2 Airline & Sector"] == "—" else existing_rec["LEG 2 Airline & Sector"]
                         m2_pick = st.selectbox("Quick-Pick LEG 2 from Master (Optional)", leg2_master_opts, format_func=lambda x: "-- Custom / Keep Below --" if x == "" else x, key=f"mp_dir2_{sel_route_dest}")
+                        w_key_d2 = f"dir_leg2_{sel_route_dest}_{m2_pick}"
                         leg2_val = st.text_input(
                             "LEG 2 Connecting Sector (Mumbai/Delhi → Destination)",
                             value=m2_pick if m2_pick else cur_l2,
                             placeholder="e.g., Air India AI-119 (BOM → JFK)",
-                            key=f"dir_leg2_{sel_route_dest}",
+                            key=w_key_d2,
                         )
                 else:
                     m1_pick = st.selectbox("Quick-Pick Direct LEG 1 from Master (Optional)", leg1_master_opts, format_func=lambda x: "-- Custom / Keep Below --" if x == "" else x, key=f"mp_maa1_{sel_route_dest}")
+                    w_key_m1 = f"maa_leg1_{sel_route_dest}_{m1_pick}"
                     leg1_val = st.text_input(
                         "Direct Carrier / Flight Sector (Ex-Chennai MAA)",
                         value=m1_pick if m1_pick else cur_l1,
                         placeholder="e.g., Emirates EK-543 (MAA → DXB) or British Airways BA-036",
-                        key=f"maa_leg1_{sel_route_dest}",
+                        key=w_key_m1,
                     )
                     leg2_val = "—"
             else:
@@ -2202,20 +2267,22 @@ if is_sup:
                 with l1_col:
                     cur_l1 = "" if existing_rec["LEG 1 Airline & Sector"] == "—" else existing_rec["LEG 1 Airline & Sector"]
                     m1_pick = st.selectbox("Quick-Pick LEG 1 from Master (Optional)", leg1_master_opts, format_func=lambda x: "-- Custom / Keep Below --" if x == "" else x, key=f"mp_ind1_{sel_route_dest}")
+                    w_key_i1 = f"ind_leg1_{sel_route_dest}_{m1_pick}"
                     leg1_val = st.text_input(
                         "LEG 1 Airline & Sector (MAA → Gateway / Transit Country)",
                         value=m1_pick if m1_pick else cur_l1,
                         placeholder="e.g., Lufthansa LH-759 (MAA → FRA) or AI-571 (MAA → BOM)",
-                        key=f"ind_leg1_{sel_route_dest}",
+                        key=w_key_i1,
                     )
                 with l2_col:
                     cur_leg2 = "" if existing_rec["LEG 2 Airline & Sector"] == "—" else existing_rec["LEG 2 Airline & Sector"]
                     m2_pick = st.selectbox("Quick-Pick LEG 2 from Master (Optional)", leg2_master_opts, format_func=lambda x: "-- Custom / Keep Below --" if x == "" else x, key=f"mp_ind2_{sel_route_dest}")
+                    w_key_i2 = f"ind_leg2_{sel_route_dest}_{m2_pick}"
                     leg2_val = st.text_input(
                         "LEG 2 Airline & Onward Sector (Transit → Destination)",
                         value=m2_pick if m2_pick else cur_leg2,
                         placeholder="e.g., Lufthansa LH-400 (FRA → JFK)",
-                        key=f"ind_leg2_{sel_route_dest}",
+                        key=w_key_i2,
                     )
 
         route_remarks = st.text_input(
@@ -2228,16 +2295,42 @@ if is_sup:
         if st.button("💾 Save Destination Routing Configuration", key="save_single_route_btn"):
             updated_routing = routing_df_sup.copy()
             mask = updated_routing["Destination"] == sel_route_dest
+            tc_clean = sel_transit_country if sel_transit_country else "—"
             updated_routing.loc[mask, "Connectivity Type"] = final_conn_type
             updated_routing.loc[mask, "Direct / Ramp Option"] = sel_direct_mode
-            updated_routing.loc[mask, "Transit Country"] = sel_transit_country if sel_transit_country else "—"
+            updated_routing.loc[mask, "Transit Country"] = tc_clean
             updated_routing.loc[mask, "Transit Type"] = sel_transit_type
             updated_routing.loc[mask, "Suspension Type"] = sel_susp_type
             updated_routing.loc[mask, "LEG 1 Airline & Sector"] = leg1_val
             updated_routing.loc[mask, "LEG 2 Airline & Sector"] = leg2_val
             updated_routing.loc[mask, "Remarks"] = route_remarks
             save_routing_data(updated_routing)
-            st.success(f"Routing configuration saved for {sel_route_dest}!")
+            st.session_state["fpo_routing_export_ready"] = False
+            st.session_state["sup_routing_export_ready"] = False
+
+            eff_preview = derive_effective_routing_path(final_conn_type, sel_direct_mode, tc_clean, leg1_val, leg2_val)
+            detail_parts = [f"Connectivity: **{final_conn_type}**", f"Pathway: **{eff_preview}**"]
+            if final_conn_type == "Direct":
+                detail_parts.append(f"Mode: **{sel_direct_mode}**")
+                if leg1_val and leg1_val != "—":
+                    detail_parts.append(f"LEG 1: **{leg1_val}**")
+                if leg2_val and leg2_val != "—":
+                    detail_parts.append(f"LEG 2: **{leg2_val}**")
+            elif final_conn_type == "Suspended":
+                detail_parts.append(f"Suspension: **{sel_susp_type}**")
+            else:
+                if tc_clean != "—":
+                    detail_parts.append(f"Transit Country: **{tc_clean}** ({sel_transit_type})")
+                if leg1_val and leg1_val != "—":
+                    detail_parts.append(f"LEG 1: **{leg1_val}**")
+                if leg2_val and leg2_val != "—":
+                    detail_parts.append(f"LEG 2: **{leg2_val}**")
+            if route_remarks.strip():
+                detail_parts.append(f"Remarks: *{route_remarks.strip()}*")
+
+            st.session_state["sup_routing_confirm_msg"] = (
+                f"Routing updated for **{sel_route_dest}** → " + " | ".join(detail_parts)
+            )
             st.rerun()
 
                 # Download Excel Template & Upload Updated Excel for Bulk Routing Configuration
@@ -2268,16 +2361,23 @@ if is_sup:
             if uploaded_route_xlsx is not None:
                 if st.button("🚀 Apply & Save Uploaded Routing Excel", key="apply_uploaded_routing_btn"):
                     try:
-                        new_routing_df, upd_cnt, skip_list, leg_upd_flag = parse_and_apply_routing_upload(
+                        new_routing_df, upd_cnt, skip_list, leg_upd_flag, changed_dests = parse_and_apply_routing_upload(
                             uploaded_route_xlsx, routing_df_sup, country_list
                         )
                         save_routing_data(new_routing_df)
-                        msg = f"Successfully updated routing for {upd_cnt} destination(s) from Excel!"
+                        st.session_state["fpo_routing_export_ready"] = False
+                        st.session_state["sup_routing_export_ready"] = False
+                        if changed_dests:
+                            preview_str = ", ".join(changed_dests[:8])
+                            more_str = f" (+{len(changed_dests) - 8} more)" if len(changed_dests) > 8 else ""
+                            msg = f"Excel Routing Import Complete: **{len(changed_dests)} destination(s) modified** ({preview_str}{more_str}) out of {upd_cnt} rows processed."
+                        else:
+                            msg = f"Excel Routing Import Complete: {upd_cnt} destination(s) verified (no field differences detected)."
                         if leg_upd_flag:
-                            msg += " (LEG 1 & LEG 2 Master Data also updated.)"
-                        st.success(msg)
+                            msg += " LEG 1 & LEG 2 Master Data also updated."
                         if skip_list:
-                            st.warning(f"Skipped unrecognized destination name(s): {', '.join(skip_list[:15])}")
+                            msg += f" Skipped unrecognized: {', '.join(skip_list[:10])}."
+                        st.session_state["sup_routing_confirm_msg"] = msg
                         st.rerun()
                     except Exception as ex:
                         st.error(f"Could not import routing Excel: {ex}")
@@ -2303,8 +2403,11 @@ if is_sup:
             )
             if st.button("💾 Save Bulk Routing Changes", key="save_bulk_route_btn"):
                 full_r = routing_df_sup.copy()
+                bulk_changed = []
                 for _, er in ed_route.iterrows():
-                    m = full_r["Destination"] == er["Destination"]
+                    dest_name = er["Destination"]
+                    m = full_r["Destination"] == dest_name
+                    old_r = full_r.loc[m].iloc[0]
                     ctype = er["Connectivity Type"]
                     full_r.loc[m, "Connectivity Type"] = ctype
                     if ctype == "Suspended":
@@ -2332,9 +2435,108 @@ if is_sup:
                         full_r.loc[m, "LEG 1 Airline & Sector"] = er["LEG 1 Airline & Sector"]
                         full_r.loc[m, "LEG 2 Airline & Sector"] = er["LEG 2 Airline & Sector"]
                     full_r.loc[m, "Remarks"] = er["Remarks"]
+
+                    new_r = full_r.loc[m].iloc[0]
+                    if (
+                        str(old_r["Connectivity Type"]) != str(new_r["Connectivity Type"])
+                        or str(old_r["Direct / Ramp Option"]) != str(new_r["Direct / Ramp Option"])
+                        or str(old_r["Transit Country"]) != str(new_r["Transit Country"])
+                        or str(old_r["Transit Type"]) != str(new_r["Transit Type"])
+                        or str(old_r["Suspension Type"]) != str(new_r["Suspension Type"])
+                        or str(old_r["LEG 1 Airline & Sector"]) != str(new_r["LEG 1 Airline & Sector"])
+                        or str(old_r["LEG 2 Airline & Sector"]) != str(new_r["LEG 2 Airline & Sector"])
+                        or str(old_r["Remarks"]) != str(new_r["Remarks"])
+                    ):
+                        bulk_changed.append(f"{dest_name} ({ctype})")
+
                 save_routing_data(full_r)
-                st.success("All routing changes saved!")
+                st.session_state["fpo_routing_export_ready"] = False
+                st.session_state["sup_routing_export_ready"] = False
+                if bulk_changed:
+                    p_str = ", ".join(bulk_changed[:8])
+                    m_str = f" (+{len(bulk_changed) - 8} more)" if len(bulk_changed) > 8 else ""
+                    st.session_state["sup_routing_confirm_msg"] = (
+                        f"Bulk Routing Changes Saved: **{len(bulk_changed)} destination(s) updated** ({p_str}{m_str})."
+                    )
+                else:
+                    st.session_state["sup_routing_confirm_msg"] = "Bulk Routing Editor Saved (no field modifications detected)."
                 st.rerun()
+
+        st.divider()
+        st.markdown("### 📊 Live Routing Summary Dashboard & Directory (Supervisor View)")
+        latest_routing_sup = load_routing_data(country_list)
+        sup_kpis, sup_summary_df = build_routing_summary_dashboard(latest_routing_sup)
+        sk1, sk2, sk3, sk4 = st.columns(4)
+        sk1.metric("Total Destinations", f"{sup_kpis['total']}")
+        sk2.metric("Direct / Ramp Connectivity", f"{sup_kpis['direct']}")
+        sk3.metric("Transit via Other Country", f"{sup_kpis['transit']}")
+        sk4.metric("Suspended Routes", f"{sup_kpis['suspended']}")
+        st.dataframe(sup_summary_df, use_container_width=True, hide_index=True)
+
+        # Print, WhatsApp Share & Download Controls for Supervisor Routing Dashboard
+        sup_dash_ts = get_ist_timestamp()
+        sup_wa_col1, sup_wa_col2, sup_print_col = st.columns([1.5, 1.4, 1.3])
+        with sup_wa_col1:
+            sup_wa_mobile = st.text_input(
+                "Share Dashboard via WhatsApp (Optional 10-digit Mobile)",
+                placeholder="e.g., 9840012345",
+                max_chars=12,
+                key="sup_dash_wa_mobile",
+            )
+        sup_dash_wa_msg = build_routing_whatsapp_message(sup_kpis, sup_summary_df, sup_dash_ts)
+        sup_dash_wa_enc = urllib.parse.quote(sup_dash_wa_msg)
+        sup_digits = "".join(ch for ch in sup_wa_mobile if ch.isdigit())
+        if len(sup_digits) == 10:
+            sup_dash_wa_url = f"https://wa.me/91{sup_digits}?text={sup_dash_wa_enc}"
+        elif len(sup_digits) > 10:
+            sup_dash_wa_url = f"https://wa.me/{sup_digits}?text={sup_dash_wa_enc}"
+        else:
+            sup_dash_wa_url = f"https://wa.me/?text={sup_dash_wa_enc}"
+
+        with sup_wa_col2:
+            st.write("")
+            st.write("")
+            st.link_button(
+                "💬 Share Dashboard on WhatsApp",
+                url=sup_dash_wa_url,
+                use_container_width=True,
+            )
+        with sup_print_col:
+            st.write("")
+            st.write("")
+            render_print_dashboard_button(btn_id="supPrintRoutingDashBtn")
+
+        if not st.session_state.get("sup_routing_export_ready", False):
+            if st.button("⚡ Prepare Routing Dashboard Export (Excel & PDF)", key="sup_prep_routing_btn"):
+                st.session_state["sup_routing_export_ready"] = True
+                st.rerun()
+        else:
+            sup_leg_df = load_leg_master()
+            sup_route_xlsx = generate_routing_excel(sup_summary_df, latest_routing_sup, sup_leg_df, sup_dash_ts)
+            s_dl1, s_dl2, _ = st.columns([1.5, 1.5, 2.0])
+            with s_dl1:
+                st.download_button(
+                    label="📥 Download Routing Dashboard (Excel)",
+                    data=sup_route_xlsx,
+                    file_name="India_Post_All_Destinations_Routing.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key="sup_dl_routing_excel",
+                )
+            with s_dl2:
+                if HAS_REPORTLAB:
+                    sup_route_pdf = generate_routing_pdf(sup_summary_df, latest_routing_sup, sup_dash_ts)
+                    st.download_button(
+                        label="📄 Download Routing Dashboard (PDF)",
+                        data=sup_route_pdf,
+                        file_name="India_Post_All_Destinations_Routing.pdf",
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key="sup_dl_routing_pdf",
+                    )
+
+        with st.expander("🗺️ View Configured Destination-Wise Routing Directory"):
+            st.dataframe(latest_routing_sup, use_container_width=True, hide_index=True)
 
         st.divider()
         st.markdown("### 4. Manage Delay in Delivery Watchlist")

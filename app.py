@@ -980,8 +980,7 @@ def build_whatsapp_quote_message(country_name, weight_gms, tariff_df, generated_
         f"_Generated on: {generated_ts}_",
         "_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_",
     ])
-    return "
-".join(lines)
+    return "\n".join(lines)
 
 
 def render_whatsapp_pdf_share_button(pdf_bytes, filename, title_text, share_body_text):

@@ -336,6 +336,286 @@ def save_routing_data(df_routing):
         json.dump(payload, f, indent=2)
 
 
+
+def generate_routing_template_excel(routing_df, leg_master_df, country_list):
+    """Generates a pre-populated Excel template (.xlsx) with dropdown validations for Routing Configuration and LEG 1/LEG 2 Master."""
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    buf = io.BytesIO()
+    wb = openpyxl.Workbook()
+
+    # Sheet 1: Routing_Configuration
+    ws = wb.active
+    ws.title = "Routing_Configuration"
+
+    red_fill = PatternFill(start_color="CE2029", end_color="CE2029", fill_type="solid")
+    gold_fill = PatternFill(start_color="FFCC00", end_color="FFCC00", fill_type="solid")
+    cream_fill = PatternFill(start_color="FFFDF5", end_color="FFFDF5", fill_type="solid")
+    lock_fill = PatternFill(start_color="F2EFE9", end_color="F2EFE9", fill_type="solid")
+    white_font = Font(color="FFFFFF", bold=True, size=10)
+    maroon_font = Font(color="8B0000", bold=True, size=10)
+    thin = Side(style="thin", color="D9C9A3")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    cols = [
+        "Destination",
+        "Connectivity Type",
+        "Direct / Ramp Option",
+        "Transit Country",
+        "Transit Type",
+        "Suspension Type",
+        "LEG 1 Airline & Sector",
+        "LEG 2 Airline & Sector",
+        "Remarks",
+    ]
+    end_col_letter = openpyxl.utils.get_column_letter(len(cols))
+
+    ws.merge_cells(f"A1:{end_col_letter}1")
+    ws["A1"] = "INDIA POST — Destination Airline Routing Configuration Template"
+    ws["A1"].fill = red_fill
+    ws["A1"].font = Font(color="FFFFFF", bold=True, size=12)
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 24
+
+    ws.merge_cells(f"A2:{end_col_letter}2")
+    ws["A2"] = "Instructions: Edit Connectivity Type, Direct/Ramp Option, Transit Country/Type, Suspension Type, LEG 1, LEG 2 & Remarks. Do not rename Destination."
+    ws["A2"].fill = gold_fill
+    ws["A2"].font = maroon_font
+    ws.row_dimensions[2].height = 20
+
+    hdr_r = 4
+    for c_idx, c_name in enumerate(cols, start=1):
+        cell = ws.cell(hdr_r, c_idx, c_name)
+        cell.fill = red_fill
+        cell.font = white_font
+        cell.border = border
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    export_df = routing_df[cols].copy()
+    for idx_zero, row in enumerate(export_df.itertuples(index=False)):
+        r_idx = hdr_r + 1 + idx_zero
+        for c_idx, val in enumerate(row, start=1):
+            cell = ws.cell(r_idx, c_idx, str(val) if pd.notna(val) else "")
+            cell.border = border
+            if c_idx == 1:
+                cell.fill = lock_fill
+                cell.font = Font(bold=True, color="1F1F1F", size=10)
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+            else:
+                if r_idx % 2 == 1:
+                    cell.fill = cream_fill
+                cell.alignment = Alignment(horizontal="left" if c_idx in (4, 7, 8, 9) else "center", vertical="center")
+
+    max_data_r = hdr_r + len(export_df)
+
+    # Sheet 2: LEG_Master_Template
+    ws_leg = wb.create_sheet(title="LEG_Master_Template")
+    leg_cols = ["Leg Type", "Route Code", "Airline Name", "Flight No.", "Origin Hub", "Transit / Gateway Hub", "Sector Label"]
+    l_end = openpyxl.utils.get_column_letter(len(leg_cols))
+    ws_leg.merge_cells(f"A1:{l_end}1")
+    ws_leg["A1"] = "INDIA POST — LEG 1 & LEG 2 Airline Sector Master Template (Optional Bulk Update)"
+    ws_leg["A1"].fill = red_fill
+    ws_leg["A1"].font = Font(color="FFFFFF", bold=True, size=12)
+    ws_leg.row_dimensions[1].height = 24
+
+    for c_idx, c_name in enumerate(leg_cols, start=1):
+        c = ws_leg.cell(3, c_idx, c_name)
+        c.fill = red_fill
+        c.font = white_font
+        c.border = border
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for idx_zero, row in enumerate(leg_master_df[leg_cols].itertuples(index=False)):
+        r_idx = 4 + idx_zero
+        for c_idx, val in enumerate(row, start=1):
+            c = ws_leg.cell(r_idx, c_idx, str(val) if pd.notna(val) else "")
+            c.border = border
+            if r_idx % 2 == 1:
+                c.fill = cream_fill
+
+    # Sheet 3: Reference_Lists (for Excel dropdown validations)
+    ws_ref = wb.create_sheet(title="Reference_Lists")
+    ws_ref["A1"] = "Connectivity_Types"
+    ws_ref["B1"] = "Direct_Ramp_Options"
+    ws_ref["C1"] = "Transit_Types"
+    ws_ref["D1"] = "Suspension_Types"
+    ws_ref["E1"] = "Countries"
+    ws_ref["F1"] = "Leg_Types"
+
+    conn_opts = ["Direct", "Transit via Other Country (LEG 1 + LEG 2)", "Suspended"]
+    dir_opts = ["Direct from Chennai (MAA)", "Ramp Transfer via Mumbai (BOM)", "Ramp Transfer via Delhi (DEL)", "—"]
+    tr_opts = ["Closed Transit", "Open Transit", "—"]
+    su_opts = ["Temporary Suspension", "No Service Available", "—"]
+    c_opts = ["—"] + list(country_list)
+    lt_opts = ["LEG 1", "LEG 2"]
+
+    for i, v in enumerate(conn_opts, start=2):
+        ws_ref.cell(i, 1, v)
+    for i, v in enumerate(dir_opts, start=2):
+        ws_ref.cell(i, 2, v)
+    for i, v in enumerate(tr_opts, start=2):
+        ws_ref.cell(i, 3, v)
+    for i, v in enumerate(su_opts, start=2):
+        ws_ref.cell(i, 4, v)
+    for i, v in enumerate(c_opts, start=2):
+        ws_ref.cell(i, 5, v)
+    for i, v in enumerate(lt_opts, start=2):
+        ws_ref.cell(i, 6, v)
+
+    ws_ref.sheet_state = "hidden"
+
+    # Apply Excel DataValidations to Routing_Configuration
+    dv_conn = DataValidation(type="list", formula1="=Reference_Lists!$A$2:$A$4", allow_blank=False)
+    dv_dir = DataValidation(type="list", formula1="=Reference_Lists!$B$2:$B$5", allow_blank=True)
+    dv_tr_cntry = DataValidation(type="list", formula1=f"=Reference_Lists!$E$2:$E${len(c_opts)+1}", allow_blank=True)
+    dv_tr_type = DataValidation(type="list", formula1="=Reference_Lists!$C$2:$C$4", allow_blank=True)
+    dv_susp = DataValidation(type="list", formula1="=Reference_Lists!$D$2:$D$4", allow_blank=True)
+
+    ws.add_data_validation(dv_conn)
+    ws.add_data_validation(dv_dir)
+    ws.add_data_validation(dv_tr_cntry)
+    ws.add_data_validation(dv_tr_type)
+    ws.add_data_validation(dv_susp)
+
+    dv_conn.add(f"B5:B{max_data_r}")
+    dv_dir.add(f"C5:C{max_data_r}")
+    dv_tr_cntry.add(f"D5:D{max_data_r}")
+    dv_tr_type.add(f"E5:E{max_data_r}")
+    dv_susp.add(f"F5:F{max_data_r}")
+
+    dv_leg_type = DataValidation(type="list", formula1="=Reference_Lists!$F$2:$F$3", allow_blank=False)
+    ws_leg.add_data_validation(dv_leg_type)
+    dv_leg_type.add("A4:A200")
+
+    for sheet_obj in (ws, ws_leg):
+        for col in sheet_obj.columns:
+            max_len = 0
+            col_letter = openpyxl.utils.get_column_letter(col[0].column)
+            for cell in col:
+                if cell.row not in (1, 2) and cell.value:
+                    max_len = max(max_len, len(str(cell.value)))
+            sheet_obj.column_dimensions[col_letter].width = max(16, min(max_len + 4, 36))
+
+    ws.freeze_panes = "B5"
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_list):
+    """Parses uploaded routing Excel template and updates matching destinations + optional LEG Master sheet."""
+    xl = pd.ExcelFile(uploaded_file)
+    sheet_name = "Routing_Configuration" if "Routing_Configuration" in xl.sheet_names else xl.sheet_names[0]
+
+    # Detect header row dynamically (row index 3 in our template where 'Destination' appears)
+    raw_preview = pd.read_excel(xl, sheet_name=sheet_name, header=None, nrows=10)
+    header_row_idx = 0
+    for r_i in range(len(raw_preview)):
+        row_vals = [str(v).strip() for v in raw_preview.iloc[r_i].tolist()]
+        if "Destination" in row_vals and "Connectivity Type" in row_vals:
+            header_row_idx = r_i
+            break
+
+    df_up = pd.read_excel(xl, sheet_name=sheet_name, header=header_row_idx)
+    required_cols = {"Destination", "Connectivity Type"}
+    if not required_cols.issubset(set(df_up.columns)):
+        raise ValueError("Uploaded Excel must contain 'Destination' and 'Connectivity Type' columns.")
+
+    valid_countries_map = {c.strip().upper(): c for c in country_list}
+    updated_df = current_routing_df.copy()
+    updated_count = 0
+    skipped_rows = []
+
+    for _, row in df_up.iterrows():
+        raw_dest = str(row.get("Destination", "") or "").strip()
+        if not raw_dest or raw_dest.lower() == "nan":
+            continue
+        canonical_dest = valid_countries_map.get(raw_dest.upper())
+        if not canonical_dest:
+            skipped_rows.append(raw_dest)
+            continue
+
+        raw_ctype = str(row.get("Connectivity Type", "") or "").strip()
+        if raw_ctype.lower().startswith("susp"):
+            ctype = "Suspended"
+        elif raw_ctype.lower().startswith("direct"):
+            ctype = "Direct"
+        else:
+            ctype = "Transit via Other Country (LEG 1 + LEG 2)"
+
+        m = updated_df["Destination"] == canonical_dest
+        updated_df.loc[m, "Connectivity Type"] = ctype
+
+        raw_dmode = str(row.get("Direct / Ramp Option", row.get("Direct Mode", "")) or "").strip()
+        raw_tc = str(row.get("Transit Country", "") or "").strip()
+        raw_tt = str(row.get("Transit Type", "") or "").strip()
+        raw_st = str(row.get("Suspension Type", "") or "").strip()
+        raw_l1 = str(row.get("LEG 1 Airline & Sector", "") or "").strip()
+        raw_l2 = str(row.get("LEG 2 Airline & Sector", "") or "").strip()
+        raw_rem = str(row.get("Remarks", "") or "").strip()
+
+        if raw_l1.lower() == "nan":
+            raw_l1 = ""
+        if raw_l2.lower() == "nan":
+            raw_l2 = ""
+        if raw_rem.lower() == "nan":
+            raw_rem = ""
+
+        if ctype == "Suspended":
+            stype = raw_st if raw_st in ["Temporary Suspension", "No Service Available"] else "Temporary Suspension"
+            updated_df.loc[m, "Direct / Ramp Option"] = "—"
+            updated_df.loc[m, "Transit Country"] = "—"
+            updated_df.loc[m, "Transit Type"] = "—"
+            updated_df.loc[m, "Suspension Type"] = stype
+            updated_df.loc[m, "LEG 1 Airline & Sector"] = "—"
+            updated_df.loc[m, "LEG 2 Airline & Sector"] = "—"
+        elif ctype == "Direct":
+            if "Mumbai" in raw_dmode or "BOM" in raw_dmode:
+                dmode = "Ramp Transfer via Mumbai (BOM)"
+            elif "Delhi" in raw_dmode or "DEL" in raw_dmode:
+                dmode = "Ramp Transfer via Delhi (DEL)"
+            else:
+                dmode = "Direct from Chennai (MAA)"
+            updated_df.loc[m, "Direct / Ramp Option"] = dmode
+            updated_df.loc[m, "Transit Country"] = "—"
+            updated_df.loc[m, "Transit Type"] = "—"
+            updated_df.loc[m, "Suspension Type"] = "—"
+            updated_df.loc[m, "LEG 1 Airline & Sector"] = "" if raw_l1 == "—" else raw_l1
+            updated_df.loc[m, "LEG 2 Airline & Sector"] = ("" if raw_l2 == "—" else raw_l2) if "Ramp Transfer" in dmode else "—"
+        else:
+            tc_canonical = valid_countries_map.get(raw_tc.upper(), "—") if raw_tc and raw_tc != "—" else "—"
+            ttype = raw_tt if raw_tt in ["Closed Transit", "Open Transit"] else "Closed Transit"
+            updated_df.loc[m, "Direct / Ramp Option"] = "—"
+            updated_df.loc[m, "Transit Country"] = tc_canonical
+            updated_df.loc[m, "Transit Type"] = ttype
+            updated_df.loc[m, "Suspension Type"] = "—"
+            updated_df.loc[m, "LEG 1 Airline & Sector"] = "" if raw_l1 == "—" else raw_l1
+            updated_df.loc[m, "LEG 2 Airline & Sector"] = "" if raw_l2 == "—" else raw_l2
+
+        updated_df.loc[m, "Remarks"] = raw_rem
+        updated_count += 1
+
+    # Also check if LEG_Master_Template sheet is present and has valid Sector Labels
+    leg_updated = False
+    if "LEG_Master_Template" in xl.sheet_names:
+        raw_leg_prev = pd.read_excel(xl, sheet_name="LEG_Master_Template", header=None, nrows=8)
+        leg_hdr_idx = 0
+        for r_i in range(len(raw_leg_prev)):
+            r_vals = [str(v).strip() for v in raw_leg_prev.iloc[r_i].tolist()]
+            if "Leg Type" in r_vals and "Sector Label" in r_vals:
+                leg_hdr_idx = r_i
+                break
+        df_leg_up = pd.read_excel(xl, sheet_name="LEG_Master_Template", header=leg_hdr_idx)
+        if {"Leg Type", "Sector Label"}.issubset(set(df_leg_up.columns)):
+            clean_legs = df_leg_up.dropna(subset=["Sector Label"]).copy()
+            clean_legs = clean_legs[clean_legs["Sector Label"].astype(str).str.strip() != ""]
+            if not clean_legs.empty:
+                save_leg_master(clean_legs)
+                leg_updated = True
+
+    return updated_df, updated_count, skipped_rows, leg_updated
+
+
 def generate_routing_excel(summary_df, full_routing_df, leg_master_df, generated_ts):
     """Generates formatted Excel workbook with Summary Dashboard, All Destinations Routing Directory, and LEG 1 / LEG 2 Master Data."""
     buf = io.BytesIO()
@@ -1796,6 +2076,48 @@ if is_sup:
             save_routing_data(updated_routing)
             st.success(f"Routing configuration saved for {sel_route_dest}!")
             st.rerun()
+
+                # Download Excel Template & Upload Updated Excel for Bulk Routing Configuration
+        with st.expander("📤 Download Excel Template / Upload Updated Routing Excel (.xlsx)"):
+            st.caption(
+                "Download the pre-populated Excel template (complete with Excel dropdown lists for Connectivity Type, "
+                "Direct/Ramp Option, Transit Country, Transit Mode, Suspension Type, and LEG 1/LEG 2 Master), update your routes offline, and upload it here."
+            )
+            tpl_bytes = generate_routing_template_excel(routing_df_sup, edited_leg_master, country_list)
+            t_col1, t_col2 = st.columns([1.4, 2.2])
+            with t_col1:
+                st.write("")
+                st.download_button(
+                    label="📥 Download Routing Excel Template (.xlsx)",
+                    data=tpl_bytes,
+                    file_name="India_Post_Routing_Configuration_Template.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key="dl_routing_tpl_btn",
+                )
+            with t_col2:
+                uploaded_route_xlsx = st.file_uploader(
+                    "Upload Updated Routing Excel (.xlsx)",
+                    type=["xlsx"],
+                    key="upload_routing_xlsx_widget",
+                )
+
+            if uploaded_route_xlsx is not None:
+                if st.button("🚀 Apply & Save Uploaded Routing Excel", key="apply_uploaded_routing_btn"):
+                    try:
+                        new_routing_df, upd_cnt, skip_list, leg_upd_flag = parse_and_apply_routing_upload(
+                            uploaded_route_xlsx, routing_df_sup, country_list
+                        )
+                        save_routing_data(new_routing_df)
+                        msg = f"Successfully updated routing for {upd_cnt} destination(s) from Excel!"
+                        if leg_upd_flag:
+                            msg += " (LEG 1 & LEG 2 Master Data also updated.)"
+                        st.success(msg)
+                        if skip_list:
+                            st.warning(f"Skipped unrecognized destination name(s): {', '.join(skip_list[:15])}")
+                        st.rerun()
+                    except Exception as ex:
+                        st.error(f"Could not import routing Excel: {ex}")
 
         with st.expander("📋 Bulk View / Edit All Destination Routings"):
             sc_route = st.text_input("Filter routing table by country", placeholder="Type country name...", key="sup_bulk_route_search")

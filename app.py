@@ -113,7 +113,7 @@ def set_ipgx_fuel(val):
 
 
 def load_routing_data(country_list):
-    """Loads destination airline routing records including Suspended routes (Temporary / No Service Available)."""
+    """Loads destination airline routing records including Direct, Transit via Third Country (Closed/Open), and Suspended routes."""
     saved_map = {}
     if os.path.exists(ROUTING_CONFIG_FILE):
         try:
@@ -132,13 +132,15 @@ def load_routing_data(country_list):
     rows = []
     for c in country_list:
         rec = saved_map.get(c, {})
-        raw_conn = str(rec.get("Connectivity Type", "Indirect (LEG 1 + LEG 2)")).strip()
+        raw_conn = str(rec.get("Connectivity Type", "Transit via Other Country (LEG 1 + LEG 2)")).strip()
         if raw_conn == "Suspended" or raw_conn.startswith("Suspended"):
             conn_type = "Suspended"
             susp_type = rec.get("Suspension Type", "Temporary Suspension")
             if susp_type not in ["Temporary Suspension", "No Service Available"]:
                 susp_type = "Temporary Suspension"
             dir_mode = "—"
+            transit_country = "—"
+            transit_mode = "—"
             leg1 = "—"
             leg2 = "—"
         elif raw_conn.startswith("Direct"):
@@ -147,12 +149,17 @@ def load_routing_data(country_list):
             dir_mode = rec.get("Direct Mode", "Airlift from Chennai (MAA)")
             if dir_mode not in ["Ramp Transfer", "Airlift from Chennai (MAA)"]:
                 dir_mode = "Airlift from Chennai (MAA)"
+            transit_country = "—"
+            transit_mode = "—"
             leg1 = rec.get("LEG 1 Airline & Sector", "")
             leg2 = "—"
         else:
-            conn_type = "Indirect (LEG 1 + LEG 2)"
+            conn_type = "Transit via Other Country (LEG 1 + LEG 2)"
             susp_type = "—"
             dir_mode = "—"
+            transit_country = str(rec.get("Transit Country", "") or "").strip()
+            t_mode = str(rec.get("Transit Type", "Closed Transit")).strip()
+            transit_mode = t_mode if t_mode in ["Closed Transit", "Open Transit"] else "Closed Transit"
             leg1 = rec.get("LEG 1 Airline & Sector", "")
             leg2 = rec.get("LEG 2 Airline & Sector", "")
 
@@ -160,6 +167,8 @@ def load_routing_data(country_list):
             "Destination": c,
             "Connectivity Type": conn_type,
             "Direct Mode": dir_mode,
+            "Transit Country": transit_country if transit_country else ("—" if conn_type != "Transit via Other Country (LEG 1 + LEG 2)" else ""),
+            "Transit Type": transit_mode,
             "Suspension Type": susp_type,
             "LEG 1 Airline & Sector": leg1,
             "LEG 2 Airline & Sector": leg2,
@@ -183,6 +192,8 @@ def save_routing_data(df_routing):
                 "Destination": dest,
                 "Connectivity Type": "Suspended",
                 "Direct Mode": "—",
+                "Transit Country": "—",
+                "Transit Type": "—",
                 "Suspension Type": susp_type,
                 "LEG 1 Airline & Sector": "—",
                 "LEG 2 Airline & Sector": "—",
@@ -196,16 +207,26 @@ def save_routing_data(df_routing):
                 "Destination": dest,
                 "Connectivity Type": "Direct",
                 "Direct Mode": direct_mode,
+                "Transit Country": "—",
+                "Transit Type": "—",
                 "Suspension Type": "—",
                 "LEG 1 Airline & Sector": str(row.get("LEG 1 Airline & Sector", "") or "").strip(),
                 "LEG 2 Airline & Sector": "—",
                 "Remarks": str(row.get("Remarks", "") or "").strip(),
             }
         else:
+            t_country = str(row.get("Transit Country", "") or "").strip()
+            if t_country == "—":
+                t_country = ""
+            t_mode = str(row.get("Transit Type", "Closed Transit")).strip()
+            if t_mode not in ["Closed Transit", "Open Transit"]:
+                t_mode = "Closed Transit"
             payload[dest] = {
                 "Destination": dest,
-                "Connectivity Type": "Indirect (LEG 1 + LEG 2)",
+                "Connectivity Type": "Transit via Other Country (LEG 1 + LEG 2)",
                 "Direct Mode": "—",
+                "Transit Country": t_country,
+                "Transit Type": t_mode,
                 "Suspension Type": "—",
                 "LEG 1 Airline & Sector": str(row.get("LEG 1 Airline & Sector", "") or "").strip(),
                 "LEG 2 Airline & Sector": str(row.get("LEG 2 Airline & Sector", "") or "").strip(),
@@ -247,7 +268,7 @@ def generate_routing_excel(summary_df, full_routing_df, generated_ts):
     ws.row_dimensions[2].height = 20
 
     ws.merge_cells(f"A4:{end_col_letter}4")
-    ws["A4"] = "Routing Summary Dashboard (Leg-Wise, Direct & Suspended Routes Breakdown)"
+    ws["A4"] = "Routing Summary Dashboard (Direct, Transit via Other Country & Suspended Routes Breakdown)"
     ws["A4"].fill = gold_fill
     ws["A4"].font = maroon_font
 
@@ -286,7 +307,7 @@ def generate_routing_excel(summary_df, full_routing_df, generated_ts):
             cell.border = border
             if r_idx % 2 == 1:
                 cell.fill = cream_fill
-            cell.alignment = Alignment(horizontal="left" if c_idx in (1, 5, 6, 7) else "center", vertical="center")
+            cell.alignment = Alignment(horizontal="left" if c_idx in (1, 4, 7, 8, 9) else "center", vertical="center")
 
     footer_r = ws.max_row + 2
     ws.cell(footer_r, 1, f"International Business Centre, O/o The Director, Foreign Post, Chennai 600001  |  Report Generated on: {generated_ts}").font = maroon_font
@@ -297,7 +318,7 @@ def generate_routing_excel(summary_df, full_routing_df, generated_ts):
         for cell in col:
             if cell.row not in (1, 2, 4, dir_title_r) and cell.value:
                 max_len = max(max_len, len(str(cell.value)))
-        ws.column_dimensions[col_letter].width = max(16, min(max_len + 4, 36))
+        ws.column_dimensions[col_letter].width = max(15, min(max_len + 4, 34))
 
     wb.save(buf)
     buf.seek(0)
@@ -307,15 +328,15 @@ def generate_routing_excel(summary_df, full_routing_df, generated_ts):
 def generate_routing_pdf(summary_df, full_routing_df, generated_ts):
     """Generates landscape A4 PDF report for all destinations routing directory & dashboard summary."""
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=20, rightMargin=20, topMargin=20, bottomMargin=20)
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=18, rightMargin=18, topMargin=18, bottomMargin=18)
     styles = getSampleStyleSheet()
 
-    title_style = ParagraphStyle("RTitle", parent=styles["Heading1"], fontSize=13.5, textColor=colors.HexColor("#CE2029"), spaceAfter=4)
-    sub_style = ParagraphStyle("RSub", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#5C4500"), spaceAfter=10)
-    sec_style = ParagraphStyle("RSec", parent=styles["Heading2"], fontSize=10.5, textColor=colors.HexColor("#9E141B"), spaceBefore=8, spaceAfter=5)
-    cell_style = ParagraphStyle("RCell", parent=styles["Normal"], fontSize=7.8, leading=9.8)
-    hdr_style = ParagraphStyle("RHdr", parent=styles["Normal"], fontSize=7.8, leading=9.8, textColor=colors.white, fontName="Helvetica-Bold")
-    foot_style = ParagraphStyle("RFoot", parent=styles["Normal"], fontSize=8.5, textColor=colors.HexColor("#8B0000"), alignment=1, spaceBefore=12)
+    title_style = ParagraphStyle("RTitle", parent=styles["Heading1"], fontSize=13, textColor=colors.HexColor("#CE2029"), spaceAfter=4)
+    sub_style = ParagraphStyle("RSub", parent=styles["Normal"], fontSize=8.8, textColor=colors.HexColor("#5C4500"), spaceAfter=8)
+    sec_style = ParagraphStyle("RSec", parent=styles["Heading2"], fontSize=10, textColor=colors.HexColor("#9E141B"), spaceBefore=7, spaceAfter=4)
+    cell_style = ParagraphStyle("RCell", parent=styles["Normal"], fontSize=7.2, leading=9.2)
+    hdr_style = ParagraphStyle("RHdr", parent=styles["Normal"], fontSize=7.2, leading=9.2, textColor=colors.white, fontName="Helvetica-Bold")
+    foot_style = ParagraphStyle("RFoot", parent=styles["Normal"], fontSize=8.2, textColor=colors.HexColor("#8B0000"), alignment=1, spaceBefore=10)
 
     story = [
         Paragraph("INDIA POST — International Mail Routing & Airline Connectivity (All Destinations)", title_style),
@@ -324,10 +345,10 @@ def generate_routing_pdf(summary_df, full_routing_df, generated_ts):
             f"<b>Report Generated on:</b> {generated_ts}",
             sub_style,
         ),
-        Paragraph("Routing Summary Dashboard (Leg-Wise, Direct & Suspended Routes Breakdown)", sec_style),
+        Paragraph("Routing Summary Dashboard (Direct, Transit via Other Country & Suspended Routes Breakdown)", sec_style),
     ]
 
-    avail_w = landscape(A4)[0] - 40
+    avail_w = landscape(A4)[0] - 36
 
     sum_data = [[Paragraph(str(c), hdr_style) for c in summary_df.columns]]
     for row in summary_df.itertuples(index=False):
@@ -339,17 +360,27 @@ def generate_routing_pdf(summary_df, full_routing_df, generated_ts):
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D9C9A3")),
         ("LINEABOVE", (0, 0), (-1, 0), 2, colors.HexColor("#FFCC00")),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
     ]))
     story.append(sum_tbl)
-    story.append(Spacer(1, 10))
+    story.append(Spacer(1, 8))
     story.append(Paragraph("Complete Destination-Wise Airline Routing Directory (All Destinations)", sec_style))
 
     dir_data = [[Paragraph(str(c), hdr_style) for c in full_routing_df.columns]]
     for row in full_routing_df.itertuples(index=False):
         dir_data.append([Paragraph(str(v) if str(v).strip() else "—", cell_style) for v in row])
-    dir_widths = [avail_w * 0.15, avail_w * 0.13, avail_w * 0.14, avail_w * 0.14, avail_w * 0.16, avail_w * 0.16, avail_w * 0.12]
+    dir_widths = [
+        avail_w * 0.12,
+        avail_w * 0.12,
+        avail_w * 0.11,
+        avail_w * 0.11,
+        avail_w * 0.09,
+        avail_w * 0.10,
+        avail_w * 0.13,
+        avail_w * 0.13,
+        avail_w * 0.09,
+    ]
     dir_tbl = Table(dir_data, colWidths=dir_widths, repeatRows=1)
     dir_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#CE2029")),
@@ -357,8 +388,8 @@ def generate_routing_pdf(summary_df, full_routing_df, generated_ts):
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D9C9A3")),
         ("LINEABOVE", (0, 0), (-1, 0), 2, colors.HexColor("#FFCC00")),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
     ]))
     story.append(dir_tbl)
     story.append(
@@ -903,27 +934,27 @@ if is_fpo:
         st.subheader("✈️ International Mail Routing & Airline Connectivity")
         routing_df = load_routing_data(country_list)
 
-        # Dashboard Summary Metrics & Breakdown Table
         total_dest = len(routing_df)
         direct_df = routing_df[routing_df["Connectivity Type"] == "Direct"]
-        indirect_df = routing_df[routing_df["Connectivity Type"] == "Indirect (LEG 1 + LEG 2)"]
+        transit_df = routing_df[routing_df["Connectivity Type"] == "Transit via Other Country (LEG 1 + LEG 2)"]
         suspended_df = routing_df[routing_df["Connectivity Type"] == "Suspended"]
 
         airlift_maa_count = len(direct_df[direct_df["Direct Mode"] == "Airlift from Chennai (MAA)"])
         ramp_transfer_count = len(direct_df[direct_df["Direct Mode"] == "Ramp Transfer"])
+        closed_transit_count = len(transit_df[transit_df["Transit Type"] == "Closed Transit"])
+        open_transit_count = len(transit_df[transit_df["Transit Type"] == "Open Transit"])
         temp_susp_count = len(suspended_df[suspended_df["Suspension Type"] == "Temporary Suspension"])
         no_svc_susp_count = len(suspended_df[suspended_df["Suspension Type"] == "No Service Available"])
 
-        leg1_configured_count = len(routing_df[(routing_df["LEG 1 Airline & Sector"].str.strip() != "") & (routing_df["LEG 1 Airline & Sector"].str.strip() != "—")])
-        leg2_configured_count = len(indirect_df[(indirect_df["LEG 2 Airline & Sector"].str.strip() != "") & (indirect_df["LEG 2 Airline & Sector"].str.strip() != "—")])
+        leg2_configured_count = len(transit_df[(transit_df["LEG 2 Airline & Sector"].str.strip() != "") & (transit_df["LEG 2 Airline & Sector"].str.strip() != "—")])
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Total Destinations", f"{total_dest}")
         m2.metric("Direct Connectivity", f"{len(direct_df)}")
-        m3.metric("Indirect (LEG 1 + LEG 2)", f"{len(indirect_df)}")
+        m3.metric("Transit via Other Country", f"{len(transit_df)}")
         m4.metric("Suspended Routes", f"{len(suspended_df)}")
 
-        st.markdown("#### 📊 Routing Summary Dashboard (Leg-Wise, Direct & Suspended Breakdown)")
+        st.markdown("#### 📊 Routing Summary Dashboard (Direct, Transit Country & Suspended Breakdown)")
         summary_rows = [
             {
                 "Routing Category / Connectivity Mode": "Direct Connectivity — Airlift from Chennai (MAA)",
@@ -941,19 +972,24 @@ if is_fpo:
                 "Operational Description": "Combined Direct destinations (Airlift from Chennai + Ramp Transfer)",
             },
             {
-                "Routing Category / Connectivity Mode": "Indirect Routing — LEG 1 Only / Transit Hub Pending LEG 2",
-                "Number of Destinations": max(0, len(indirect_df) - leg2_configured_count),
-                "Operational Description": "Routed via LEG 1 carrier; LEG 2 sector not yet mapped",
+                "Routing Category / Connectivity Mode": "Transit via Other Country — Closed Transit (Closed Bags)",
+                "Number of Destinations": closed_transit_count,
+                "Operational Description": "Sealed mail bags transiting via intermediate country without opening/sorting",
             },
             {
-                "Routing Category / Connectivity Mode": "Indirect Routing — Complete LEG 1 + LEG 2 Connectivity",
+                "Routing Category / Connectivity Mode": "Transit via Other Country — Open Transit (À Découvert)",
+                "Number of Destinations": open_transit_count,
+                "Operational Description": "Mail items sent in open transit via intermediate country postal operator for onward dispatch",
+            },
+            {
+                "Routing Category / Connectivity Mode": "Transit via Other Country — Complete LEG 1 + LEG 2 Configured",
                 "Number of Destinations": leg2_configured_count,
-                "Operational Description": "Both LEG 1 (ex-MAA) and LEG 2 onward airline sectors configured",
+                "Operational Description": "Both LEG 1 (to Transit Country) and LEG 2 (to Destination) airline sectors mapped",
             },
             {
-                "Routing Category / Connectivity Mode": "Total Indirect (Multi-Leg) Destinations",
-                "Number of Destinations": len(indirect_df),
-                "Operational Description": "All destinations operating on LEG 1 + LEG 2 airline connections",
+                "Routing Category / Connectivity Mode": "Total Transit via Other Country Destinations",
+                "Number of Destinations": len(transit_df),
+                "Operational Description": "All destinations routed via an intermediate transit country (Closed + Open Transit)",
             },
             {
                 "Routing Category / Connectivity Mode": "Suspended Routes — Temporary Suspension",
@@ -1002,19 +1038,21 @@ if is_fpo:
                 st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
 
         st.divider()
-        st.markdown("#### 🗺️ Destination-Wise Airline Routing Directory (LEG 1, LEG 2 & Suspended Routes)")
+        st.markdown("#### 🗺️ Destination-Wise Airline Routing Directory (Direct, Transit Country & Suspended)")
         rf1, rf2 = st.columns([2, 1.5])
         with rf1:
-            r_search = st.text_input("Search Destination, Airline, or Suspension Status", placeholder="Type country name, airline code, or suspension reason...", key="fpo_route_search")
+            r_search = st.text_input("Search Destination, Transit Country, Airline, or Status", placeholder="Type destination, transit hub country, airline, or Closed/Open transit...", key="fpo_route_search")
         with rf2:
             r_filter = st.selectbox(
-                "Filter by Connectivity / Status",
+                "Filter by Connectivity / Transit Mode",
                 [
                     "All Destinations",
                     "Direct Only",
                     "Direct — Airlift from Chennai (MAA)",
                     "Direct — Ramp Transfer",
-                    "Indirect (LEG 1 + LEG 2)",
+                    "Transit via Other Country (All)",
+                    "Transit — Closed Transit",
+                    "Transit — Open Transit",
                     "Suspended Routes (All)",
                     "Suspended — Temporary Suspension",
                     "Suspended — No Service Available",
@@ -1027,6 +1065,8 @@ if is_fpo:
             q = r_search.strip()
             mask = (
                 filtered_routing["Destination"].str.contains(q, case=False, na=False)
+                | filtered_routing["Transit Country"].str.contains(q, case=False, na=False)
+                | filtered_routing["Transit Type"].str.contains(q, case=False, na=False)
                 | filtered_routing["LEG 1 Airline & Sector"].str.contains(q, case=False, na=False)
                 | filtered_routing["LEG 2 Airline & Sector"].str.contains(q, case=False, na=False)
                 | filtered_routing["Suspension Type"].str.contains(q, case=False, na=False)
@@ -1040,8 +1080,12 @@ if is_fpo:
             filtered_routing = filtered_routing[(filtered_routing["Connectivity Type"] == "Direct") & (filtered_routing["Direct Mode"] == "Airlift from Chennai (MAA)")]
         elif r_filter == "Direct — Ramp Transfer":
             filtered_routing = filtered_routing[(filtered_routing["Connectivity Type"] == "Direct") & (filtered_routing["Direct Mode"] == "Ramp Transfer")]
-        elif r_filter == "Indirect (LEG 1 + LEG 2)":
-            filtered_routing = filtered_routing[filtered_routing["Connectivity Type"] == "Indirect (LEG 1 + LEG 2)"]
+        elif r_filter == "Transit via Other Country (All)":
+            filtered_routing = filtered_routing[filtered_routing["Connectivity Type"] == "Transit via Other Country (LEG 1 + LEG 2)"]
+        elif r_filter == "Transit — Closed Transit":
+            filtered_routing = filtered_routing[(filtered_routing["Connectivity Type"] == "Transit via Other Country (LEG 1 + LEG 2)") & (filtered_routing["Transit Type"] == "Closed Transit")]
+        elif r_filter == "Transit — Open Transit":
+            filtered_routing = filtered_routing[(filtered_routing["Connectivity Type"] == "Transit via Other Country (LEG 1 + LEG 2)") & (filtered_routing["Transit Type"] == "Open Transit")]
         elif r_filter == "Suspended Routes (All)":
             filtered_routing = filtered_routing[filtered_routing["Connectivity Type"] == "Suspended"]
         elif r_filter == "Suspended — Temporary Suspension":
@@ -1065,7 +1109,7 @@ if is_sup:
             st.rerun()
 
         st.divider()
-        st.markdown("### 2. Configure Destination Airline Routing (Direct, LEG 1/LEG 2 & Suspended Routes)")
+        st.markdown("### 2. Configure Destination Airline Routing (Direct, Transit via Other Country & Suspended)")
         routing_df_sup = load_routing_data(country_list)
 
         rc1, rc2 = st.columns([1.8, 1.5])
@@ -1093,6 +1137,8 @@ if is_sup:
                 key=f"susp_type_{sel_route_dest}",
             )
             sel_direct_mode = "—"
+            sel_transit_country = "—"
+            sel_transit_type = "—"
             leg1_val = "—"
             leg2_val = "—"
             final_conn_type = "Suspended"
@@ -1102,11 +1148,13 @@ if is_sup:
                 "Direct Connectivity",
                 value=(existing_rec["Connectivity Type"] == "Direct"),
                 key=f"direct_tgl_{sel_route_dest}",
-                help="Turn ON for Direct Connectivity (Ramp Transfer or Airlift from Chennai); turn OFF for Indirect LEG 1 + LEG 2 routing.",
+                help="Turn ON for Direct Connectivity (Ramp Transfer or Airlift from Chennai); turn OFF for Transit via Other Country (Closed/Open Transit).",
             )
 
             if direct_toggle:
                 final_conn_type = "Direct"
+                sel_transit_country = "—"
+                sel_transit_type = "—"
                 st.info(f"**{sel_route_dest}** is set to **Direct Connectivity**.")
                 sub_col1, sub_col2 = st.columns([1.5, 2.2])
                 with sub_col1:
@@ -1123,14 +1171,37 @@ if is_sup:
                     )
                 leg2_val = "—"
             else:
-                final_conn_type = "Indirect (LEG 1 + LEG 2)"
-                st.info(f"**{sel_route_dest}** is set to **Indirect Connectivity (LEG 1 + LEG 2)**.")
+                final_conn_type = "Transit via Other Country (LEG 1 + LEG 2)"
                 sel_direct_mode = "—"
+                st.info(f"**{sel_route_dest}** is set to **Transit via Other Country (LEG 1 + LEG 2)**.")
+
+                tc1, tc2 = st.columns([1.8, 1.5])
+                with tc1:
+                    transit_country_opts = [""] + [c for c in country_list if c != sel_route_dest]
+                    cur_tc = existing_rec["Transit Country"] if existing_rec["Transit Country"] in transit_country_opts else ""
+                    sel_transit_country = st.selectbox(
+                        "Transit Country (Intermediate Hub Country)",
+                        transit_country_opts,
+                        index=transit_country_opts.index(cur_tc),
+                        format_func=lambda x: "-- Select Transit Country --" if x == "" else x,
+                        key=f"tc_sel_{sel_route_dest}",
+                    )
+                with tc2:
+                    t_type_opts = ["Closed Transit", "Open Transit"]
+                    cur_tt = existing_rec["Transit Type"] if existing_rec["Transit Type"] in t_type_opts else "Closed Transit"
+                    sel_transit_type = st.radio(
+                        "Transit Mode",
+                        t_type_opts,
+                        index=t_type_opts.index(cur_tt),
+                        horizontal=True,
+                        key=f"tt_rad_{sel_route_dest}",
+                    )
+
                 l1_col, l2_col = st.columns(2)
                 with l1_col:
                     cur_l1 = "" if existing_rec["LEG 1 Airline & Sector"] == "—" else existing_rec["LEG 1 Airline & Sector"]
                     leg1_val = st.text_input(
-                        "LEG 1 Airline & Sector (Ex-Chennai MAA)",
+                        "LEG 1 Airline & Sector (MAA → Transit Country)",
                         value=cur_l1,
                         placeholder="e.g., Lufthansa LH-759 (MAA → FRA)",
                         key=f"ind_leg1_{sel_route_dest}",
@@ -1138,16 +1209,16 @@ if is_sup:
                 with l2_col:
                     cur_leg2 = "" if existing_rec["LEG 2 Airline & Sector"] == "—" else existing_rec["LEG 2 Airline & Sector"]
                     leg2_val = st.text_input(
-                        "LEG 2 Airline & Onward Sector",
+                        "LEG 2 Airline & Onward Sector (Transit → Destination)",
                         value=cur_leg2,
                         placeholder="e.g., Lufthansa LH-400 (FRA → JFK)",
                         key=f"ind_leg2_{sel_route_dest}",
                     )
 
         route_remarks = st.text_input(
-            "Operational Routing / Suspension Remarks (Optional)",
+            "Operational Routing / Transit / Suspension Remarks (Optional)",
             value=existing_rec["Remarks"],
-            placeholder="e.g., Suspended due to airspace closure / Daily uplift via MAA",
+            placeholder="e.g., Closed bags via Frankfurt / Open transit via Singapore / Airspace suspension",
             key=f"route_rem_{sel_route_dest}",
         )
 
@@ -1156,6 +1227,8 @@ if is_sup:
             mask = updated_routing["Destination"] == sel_route_dest
             updated_routing.loc[mask, "Connectivity Type"] = final_conn_type
             updated_routing.loc[mask, "Direct Mode"] = sel_direct_mode
+            updated_routing.loc[mask, "Transit Country"] = sel_transit_country if sel_transit_country else "—"
+            updated_routing.loc[mask, "Transit Type"] = sel_transit_type
             updated_routing.loc[mask, "Suspension Type"] = sel_susp_type
             updated_routing.loc[mask, "LEG 1 Airline & Sector"] = leg1_val
             updated_routing.loc[mask, "LEG 2 Airline & Sector"] = leg2_val
@@ -1175,8 +1248,10 @@ if is_sup:
                 hide_index=True,
                 disabled=["Destination"],
                 column_config={
-                    "Connectivity Type": st.column_config.SelectboxColumn("Connectivity Type", options=["Direct", "Indirect (LEG 1 + LEG 2)", "Suspended"], required=True),
+                    "Connectivity Type": st.column_config.SelectboxColumn("Connectivity Type", options=["Direct", "Transit via Other Country (LEG 1 + LEG 2)", "Suspended"], required=True),
                     "Direct Mode": st.column_config.SelectboxColumn("Direct Mode", options=["Airlift from Chennai (MAA)", "Ramp Transfer", "—"], required=True),
+                    "Transit Country": st.column_config.SelectboxColumn("Transit Country", options=["—"] + country_list, required=True),
+                    "Transit Type": st.column_config.SelectboxColumn("Transit Type", options=["Closed Transit", "Open Transit", "—"], required=True),
                     "Suspension Type": st.column_config.SelectboxColumn("Suspension Type", options=["Temporary Suspension", "No Service Available", "—"], required=True),
                 },
                 key="sup_bulk_route_editor",
@@ -1190,17 +1265,24 @@ if is_sup:
                     if ctype == "Suspended":
                         stype = er["Suspension Type"] if er["Suspension Type"] != "—" else "Temporary Suspension"
                         full_r.loc[m, "Direct Mode"] = "—"
+                        full_r.loc[m, "Transit Country"] = "—"
+                        full_r.loc[m, "Transit Type"] = "—"
                         full_r.loc[m, "Suspension Type"] = stype
                         full_r.loc[m, "LEG 1 Airline & Sector"] = "—"
                         full_r.loc[m, "LEG 2 Airline & Sector"] = "—"
                     elif ctype == "Direct":
                         dmode = er["Direct Mode"] if er["Direct Mode"] != "—" else "Airlift from Chennai (MAA)"
                         full_r.loc[m, "Direct Mode"] = dmode
+                        full_r.loc[m, "Transit Country"] = "—"
+                        full_r.loc[m, "Transit Type"] = "—"
                         full_r.loc[m, "Suspension Type"] = "—"
                         full_r.loc[m, "LEG 1 Airline & Sector"] = er["LEG 1 Airline & Sector"]
                         full_r.loc[m, "LEG 2 Airline & Sector"] = "—"
                     else:
+                        ttype = er["Transit Type"] if er["Transit Type"] != "—" else "Closed Transit"
                         full_r.loc[m, "Direct Mode"] = "—"
+                        full_r.loc[m, "Transit Country"] = er["Transit Country"] if er["Transit Country"] else "—"
+                        full_r.loc[m, "Transit Type"] = ttype
                         full_r.loc[m, "Suspension Type"] = "—"
                         full_r.loc[m, "LEG 1 Airline & Sector"] = er["LEG 1 Airline & Sector"]
                         full_r.loc[m, "LEG 2 Airline & Sector"] = er["LEG 2 Airline & Sector"]

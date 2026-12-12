@@ -644,11 +644,10 @@ def build_comparison(country_name, services, fuel_pct):
 def build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct):
     """
     Generates the Complete Postal Tariff across ALL destinations and ALL 5 categories
-    with weight slabs: 250g, 500g, 1000g, and steps of 1000g up to each service's maximum weight
-    (up to 35 kg for EMS/Air Parcel/ITPS and up to 300 kg for IPGX).
+    with weight slabs: 250g, 500g, 1000g, and steps of 1000g up to each service's maximum weight.
+    Each destination appears once at the top of its 5-row block so it is not repeated on every product row.
     """
     weight_steps_g = [250, 500, 1000] + list(range(2000, 35001, 1000))
-    ipgx_extra_steps_g = list(range(40000, 300001, 10000))  # 40 kg to 300 kg in 10 kg increments for compact display, or 1000g steps up to 35kg
 
     avail_lookup = {}
     for _, arow in df_avail.iterrows():
@@ -668,6 +667,7 @@ def build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct):
             ("International Tracked Packet (ITPS)", arow.iloc[8] if arow is not None else "No", crow["ITPS_First50_GST"], crow["ITPS_Add50_GST"], crow["ITPS_MaxKg"], 50),
         ]
 
+        country_block_rows = []
         for s_name, s_avail, s_base, s_addl, s_max_kg, s_slab_g in svc_defs:
             active = str(s_avail).strip() == "Yes"
             mkg = 0 if pd.isna(s_max_kg) else float(s_max_kg)
@@ -688,7 +688,7 @@ def build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct):
                     slabs = max(1, math.ceil(wg / s_slab_g))
                     amt = round(float(s_base) + (slabs - 1) * float(s_addl), 2)
                     row_dict[col_lbl] = f"₹ {amt:,.2f}"
-            rows.append(row_dict)
+            country_block_rows.append(row_dict)
 
         # IPGX Category (250g, 500g, 1 Kg .. 35 Kg)
         ipgx_cov, _, _, _, _, _ = calc_ipgx(cname, 500, fuel_pct)
@@ -705,7 +705,13 @@ def build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct):
             else:
                 _, _, _, _, _, amt_str = calc_ipgx(cname, wg, fuel_pct)
                 ipgx_row[col_lbl] = amt_str
-        rows.append(ipgx_row)
+        country_block_rows.append(ipgx_row)
+
+        # Show destination name only on the first row of the country's 5-product block
+        for idx_in_block, r_item in enumerate(country_block_rows):
+            if idx_in_block > 0:
+                r_item["Destination Country"] = ""
+            rows.append(r_item)
 
     return pd.DataFrame(rows)
 
@@ -719,9 +725,12 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
     red_fill = PatternFill(start_color="CE2029", end_color="CE2029", fill_type="solid")
     gold_fill = PatternFill(start_color="FFCC00", end_color="FFCC00", fill_type="solid")
     cream_fill = PatternFill(start_color="FFFDF5", end_color="FFFDF5", fill_type="solid")
+    dest_fill = PatternFill(start_color="FFF8E7", end_color="FFF8E7", fill_type="solid")
     white_font = Font(color="FFFFFF", bold=True, size=10)
     maroon_font = Font(color="8B0000", bold=True, size=10)
+    dest_font = Font(color="8B0000", bold=True, size=10)
     thin = Side(style="thin", color="D9C9A3")
+    thick_top = Side(style="medium", color="CE2029")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
     num_cols = max(len(tariff_df.columns), len(comp_df.columns) if comp_df is not None else 4)
@@ -754,13 +763,50 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
         cell.border = border
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    for r_idx, row in enumerate(tariff_df.itertuples(index=False), start=start_r + 1):
+    # Track country block boundaries for vertical cell merging in Complete Tariff Schedule
+    merge_blocks = []
+    block_start_r = None
+    for idx_zero, row in enumerate(tariff_df.itertuples(index=False)):
+        r_idx = start_r + 1 + idx_zero
+        if is_all_destinations:
+            dest_val = str(row[0]).strip()
+            if dest_val != "":
+                if block_start_r is not None and r_idx - 1 >= block_start_r:
+                    merge_blocks.append((block_start_r, r_idx - 1))
+                block_start_r = r_idx
+
         for c_idx, val in enumerate(row, start=1):
             cell = ws.cell(r_idx, c_idx, str(val))
             cell.border = border
-            if r_idx % 2 == 1:
-                cell.fill = cream_fill
-            cell.alignment = Alignment(horizontal="left" if c_idx in (1, 2) else "center", vertical="center")
+            if is_all_destinations and c_idx == 1:
+                cell.fill = dest_fill
+                cell.font = dest_font
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            else:
+                if r_idx % 2 == 1:
+                    cell.fill = cream_fill
+                cell.alignment = Alignment(horizontal="left" if c_idx in (1, 2) else "center", vertical="center")
+
+    if is_all_destinations and block_start_r is not None:
+        final_data_r = start_r + len(tariff_df)
+        if final_data_r >= block_start_r:
+            merge_blocks.append((block_start_r, final_data_r))
+
+        for m_start, m_end in merge_blocks:
+            if m_end > m_start:
+                ws.merge_cells(start_row=m_start, start_column=1, end_row=m_end, end_column=1)
+            # Add a subtle crimson divider border at the top of each destination block
+            for col_i in range(1, num_cols + 1):
+                c_cell = ws.cell(m_start, col_i)
+                c_cell.border = Border(left=thin, right=thin, top=thick_top, bottom=thin)
+            for col_i in range(1, num_cols + 1):
+                b_cell = ws.cell(m_end, col_i)
+                b_cell.border = Border(
+                    left=thin,
+                    right=thin,
+                    top=thick_top if m_end == m_start else thin,
+                    bottom=thick_top,
+                )
 
     if comp_df is not None and not comp_df.empty:
         comp_start = start_r + len(tariff_df) + 3
@@ -829,15 +875,43 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
 
     avail_w = landscape(A4)[0] - 28
 
-    def build_rl_table_chunk(df_slice, custom_widths=None, font_sz=7.5):
+    def build_rl_table_chunk(df_slice, custom_widths=None, font_sz=7.5, merge_dest_col=False):
         c_style = ParagraphStyle("IPCellDyn", parent=styles["Normal"], fontSize=font_sz, leading=font_sz + 1.8)
+        dest_style = ParagraphStyle("IPDestDyn", parent=styles["Normal"], fontSize=font_sz + 0.4, leading=font_sz + 2.2, textColor=colors.HexColor("#8B0000"), fontName="Helvetica-Bold", alignment=1)
         h_style = ParagraphStyle("IPHdrDyn", parent=styles["Normal"], fontSize=font_sz, leading=font_sz + 1.8, textColor=colors.white, fontName="Helvetica-Bold")
+
         data = [[Paragraph(str(c).replace("₹", "Rs."), h_style) for c in df_slice.columns]]
-        for row in df_slice.itertuples(index=False):
-            data.append([Paragraph(str(v).replace("₹", "Rs."), c_style) for v in row])
+        span_cmds = []
+        block_start = None
+        for idx_zero, row in enumerate(df_slice.itertuples(index=False)):
+            r_num = idx_zero + 1
+            row_cells = []
+            for c_i, v in enumerate(row):
+                txt = str(v).replace("₹", "Rs.")
+                if merge_dest_col and c_i == 0:
+                    row_cells.append(Paragraph(txt, dest_style) if txt.strip() else "")
+                else:
+                    row_cells.append(Paragraph(txt, c_style))
+            data.append(row_cells)
+
+            if merge_dest_col:
+                if str(row[0]).strip() != "":
+                    if block_start is not None and r_num - 1 >= block_start:
+                        if r_num - 1 > block_start:
+                            span_cmds.append(("SPAN", (0, block_start), (0, r_num - 1)))
+                        span_cmds.append(("LINEABOVE", (0, block_start), (-1, block_start), 1.1, colors.HexColor("#CE2029")))
+                    block_start = r_num
+
+        if merge_dest_col and block_start is not None:
+            last_r = len(data) - 1
+            if last_r > block_start:
+                span_cmds.append(("SPAN", (0, block_start), (0, last_r)))
+            span_cmds.append(("LINEABOVE", (0, block_start), (-1, block_start), 1.1, colors.HexColor("#CE2029")))
+            span_cmds.append(("LINEBELOW", (0, last_r), (-1, last_r), 1.1, colors.HexColor("#CE2029")))
+
         col_w = custom_widths if custom_widths else ([avail_w / len(df_slice.columns)] * len(df_slice.columns))
         tbl = Table(data, colWidths=col_w, repeatRows=1)
-        tbl.setStyle(TableStyle([
+        base_style = [
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#CE2029")),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFFDF5")]),
             ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#D9C9A3")),
@@ -847,11 +921,14 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
             ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
             ("LEFTPADDING", (0, 0), (-1, -1), 3),
             ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-        ]))
+        ]
+        if merge_dest_col:
+            base_style.append(("BACKGROUND", (0, 1), (0, -1), colors.HexColor("#FFF8E7")))
+            base_style.extend(span_cmds)
+        tbl.setStyle(TableStyle(base_style))
         return tbl
 
     if is_all_destinations:
-        # Split wide weight columns into 2 clean landscape parts so every slab (250g..35kg) is legible
         id_cols = ["Destination Country", "Product / Service Category", "Service Status", "Max Weight"]
         all_slab_cols = [c for c in tariff_df.columns if c not in id_cols]
         part1_slabs = all_slab_cols[:19]   # 250g, 500g, 1 Kg .. 17 Kg
@@ -860,13 +937,13 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
         story.append(Paragraph("Part 1: Weight Slabs 250g, 500g & 1 Kg to 17 Kg (Incl. 18% GST)", sec_style))
         df_p1 = tariff_df[id_cols + part1_slabs]
         w_p1 = [avail_w * 0.11, avail_w * 0.13, avail_w * 0.06, avail_w * 0.05] + [(avail_w * 0.65) / len(part1_slabs)] * len(part1_slabs)
-        story.append(build_rl_table_chunk(df_p1, custom_widths=w_p1, font_sz=5.6))
+        story.append(build_rl_table_chunk(df_p1, custom_widths=w_p1, font_sz=5.6, merge_dest_col=True))
 
         story.append(Spacer(1, 10))
         story.append(Paragraph("Part 2: Weight Slabs 18 Kg to 35 Kg (Incl. 18% GST)", sec_style))
         df_p2 = tariff_df[id_cols + part2_slabs]
         w_p2 = [avail_w * 0.11, avail_w * 0.13, avail_w * 0.06, avail_w * 0.05] + [(avail_w * 0.65) / len(part2_slabs)] * len(part2_slabs)
-        story.append(build_rl_table_chunk(df_p2, custom_widths=w_p2, font_sz=5.6))
+        story.append(build_rl_table_chunk(df_p2, custom_widths=w_p2, font_sz=5.6, merge_dest_col=True))
     else:
         story.append(build_rl_table_chunk(tariff_df, font_sz=8.2))
         if comp_df is not None and not comp_df.empty:

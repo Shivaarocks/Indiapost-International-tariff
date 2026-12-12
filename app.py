@@ -1,12 +1,15 @@
+import base64
 from datetime import datetime, timedelta, timezone
 import io
 import json
 import math
 import os
+import urllib.parse
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 try:
     from reportlab.lib import colors
@@ -57,10 +60,10 @@ st.markdown(
         [data-testid="stMetric"] { background-color: #FFFDF2; border: 2px solid #FFCC00; border-left: 6px solid #CE2029; border-radius: 8px; padding: 10px 14px; }
         [data-testid="stMetricLabel"] { color: #9E141B !important; font-weight: 700 !important; }
         [data-testid="stMetricValue"] { color: #CE2029 !important; font-weight: 800 !important; }
-        .stButton > button, .stFormSubmitButton > button, .stDownloadButton > button {
+        .stButton > button, .stFormSubmitButton > button, .stDownloadButton > button, .stLinkButton > a {
             background-color: #CE2029 !important; color: #FFFFFF !important; border: 2px solid #FFCC00 !important; border-radius: 6px !important; font-weight: 700 !important;
         }
-        .stButton > button:hover, .stFormSubmitButton > button:hover, .stDownloadButton > button:hover {
+        .stButton > button:hover, .stFormSubmitButton > button:hover, .stDownloadButton > button:hover, .stLinkButton > a:hover {
             background-color: #FFCC00 !important; color: #8B0000 !important; border-color: #CE2029 !important;
         }
         h2, h3 { color: #CE2029 !important; border-left: 4px solid #FFCC00; padding-left: 10px; }
@@ -690,7 +693,6 @@ def build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct):
                     row_dict[col_lbl] = f"₹ {amt:,.2f}"
             country_block_rows.append(row_dict)
 
-        # IPGX Category (250g, 500g, 1 Kg .. 35 Kg)
         ipgx_cov, _, _, _, _, _ = calc_ipgx(cname, 500, fuel_pct)
         ipgx_row = {
             "Destination Country": cname,
@@ -707,7 +709,6 @@ def build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct):
                 ipgx_row[col_lbl] = amt_str
         country_block_rows.append(ipgx_row)
 
-        # Show destination name only on the first row of the country's 5-product block
         for idx_in_block, r_item in enumerate(country_block_rows):
             if idx_in_block > 0:
                 r_item["Destination Country"] = ""
@@ -763,7 +764,6 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
         cell.border = border
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    # Track country block boundaries for vertical cell merging in Complete Tariff Schedule
     merge_blocks = []
     block_start_r = None
     for idx_zero, row in enumerate(tariff_df.itertuples(index=False)):
@@ -795,7 +795,6 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
         for m_start, m_end in merge_blocks:
             if m_end > m_start:
                 ws.merge_cells(start_row=m_start, start_column=1, end_row=m_end, end_column=1)
-            # Add a subtle crimson divider border at the top of each destination block
             for col_i in range(1, num_cols + 1):
                 c_cell = ws.cell(m_start, col_i)
                 c_cell.border = Border(left=thin, right=thin, top=thick_top, bottom=thin)
@@ -931,8 +930,8 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
     if is_all_destinations:
         id_cols = ["Destination Country", "Product / Service Category", "Service Status", "Max Weight"]
         all_slab_cols = [c for c in tariff_df.columns if c not in id_cols]
-        part1_slabs = all_slab_cols[:19]   # 250g, 500g, 1 Kg .. 17 Kg
-        part2_slabs = all_slab_cols[19:]   # 18 Kg .. 35 Kg
+        part1_slabs = all_slab_cols[:19]
+        part2_slabs = all_slab_cols[19:]
 
         story.append(Paragraph("Part 1: Weight Slabs 250g, 500g & 1 Kg to 17 Kg (Incl. 18% GST)", sec_style))
         df_p1 = tariff_df[id_cols + part1_slabs]
@@ -960,6 +959,89 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
     doc.build(story)
     buf.seek(0)
     return buf.getvalue()
+
+
+def build_whatsapp_quote_message(country_name, weight_gms, tariff_df, generated_ts):
+    """Builds a clean, WhatsApp-formatted text summary of the postage quote (Option 1)."""
+    lines = [
+        "*INDIA POST — International Mails Tariff Quote*",
+        f"*Destination:* {country_name}",
+        f"*Weight:* {weight_gms} g ({weight_gms / 1000:.3f} kg)",
+        "----------------------------------------",
+    ]
+    for _, row in tariff_df.iterrows():
+        svc = str(row["Product / Service Category"]).strip()
+        postage = str(row["Final Postage (Incl. 18% GST)"]).strip()
+        max_wt = str(row["Max Weight"]).strip()
+        lines.append(f"• *{svc}*: {postage} (Max: {max_wt})")
+    lines.extend([
+        "----------------------------------------",
+        "_All tariffs are inclusive of 18% GST._",
+        f"_Generated on: {generated_ts}_",
+        "_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_",
+    ])
+    return "
+".join(lines)
+
+
+def render_whatsapp_pdf_share_button(pdf_bytes, filename, title_text, share_body_text):
+    """Renders an HTML/JS button using Web Share Level 2 API (navigator.share) to share the actual PDF file via WhatsApp/OS share sheet (Option 2)."""
+    b64_pdf = base64.b64encode(pdf_bytes).decode("ascii")
+    safe_fn = json.dumps(filename)
+    safe_title = json.dumps(title_text)
+    safe_text = json.dumps(share_body_text)
+
+    html_snippet = f"""
+    <div style="font-family: sans-serif; margin-top: 2px;">
+        <button id="sharePdfBtn" style="
+            width: 100%; padding: 9px 14px; background-color: #128C7E; color: #FFFFFF;
+            border: 2px solid #FFCC00; border-radius: 6px; font-weight: 700; font-size: 14px;
+            cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
+        ">
+            📤 Share PDF File (Mobile / Edge)
+        </button>
+        <div id="shareStatus" style="font-size: 11.5px; color: #5C4500; margin-top: 4px; text-align: center;"></div>
+    </div>
+    <script>
+        document.getElementById("sharePdfBtn").addEventListener("click", async () => {{
+            const statusEl = document.getElementById("shareStatus");
+            try {{
+                const byteChars = atob("{b64_pdf}");
+                const byteNumbers = new Array(byteChars.length);
+                for (let i = 0; i < byteChars.length; i++) {{
+                    byteNumbers[i] = byteChars.charCodeAt(i);
+                }}
+                const byteArray = new Uint8Array(byteNumbers);
+                const pdfFile = new File([byteArray], {safe_fn}, {{ type: "application/pdf" }});
+
+                if (navigator.canShare && navigator.canShare({{ files: [pdfFile] }})) {{
+                    await navigator.share({{
+                        files: [pdfFile],
+                        title: {safe_title},
+                        text: {safe_text}
+                    }});
+                    statusEl.textContent = "Share sheet opened.";
+                }} else {{
+                    // Fallback: download the PDF automatically if browser doesn't support direct file sharing
+                    const url = URL.createObjectURL(pdfFile);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = {safe_fn};
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    statusEl.textContent = "Browser doesn't support direct file share — PDF downloaded so you can attach it in WhatsApp.";
+                }}
+            }} catch (err) {{
+                if (err && err.name !== "AbortError") {{
+                    statusEl.textContent = "Unable to open share sheet: " + err.message;
+                }}
+            }}
+        }});
+    </script>
+    """
+    components.html(html_snippet, height=68)
 
 
 def render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix):
@@ -1216,11 +1298,12 @@ with tab_calc:
         st.caption(f"Staff View ({role}) • Active IPGX Weekly Fuel Surcharge Applied: {fuel_pct:.1f}% (Configured by Supervisor).")
 
     # 1. Particular Weight Quote Export (Excel, CSV & PDF)
-    st.markdown(f"#### 🧾 Download Quote for Selected Destination & Weight ({sel_country} — {wt_gms} g)")
+    st.markdown(f"#### 🧾 Download & Share Quote for Selected Destination & Weight ({sel_country} — {wt_gms} g)")
     generated_ts = get_ist_timestamp()
     safe_country = sel_country.replace(" ", "_")
     excel_bytes = generate_tariff_excel(sel_country, wt_gms, export_tariff_df, export_comp_df, generated_ts)
     csv_bytes = export_tariff_df.to_csv(index=False).encode("utf-8-sig")
+    pdf_bytes = generate_tariff_pdf(sel_country, wt_gms, export_tariff_df, export_comp_df, generated_ts) if HAS_REPORTLAB else None
 
     dl1, dl2, dl3 = st.columns(3)
     with dl1:
@@ -1240,8 +1323,7 @@ with tab_calc:
             use_container_width=True,
         )
     with dl3:
-        if HAS_REPORTLAB:
-            pdf_bytes = generate_tariff_pdf(sel_country, wt_gms, export_tariff_df, export_comp_df, generated_ts)
+        if HAS_REPORTLAB and pdf_bytes is not None:
             st.download_button(
                 label="📄 Download Quote as PDF (.pdf)",
                 data=pdf_bytes,
@@ -1251,6 +1333,46 @@ with tab_calc:
             )
         else:
             st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
+
+    # WhatsApp Sharing Section (Option 1: One-Click Formatted Text Quote + Option 2: Native PDF File Share Sheet)
+    wa_col1, wa_col2, wa_col3 = st.columns([1.4, 1.4, 1.4])
+    with wa_col1:
+        cust_mobile = st.text_input(
+            "Customer WhatsApp Mobile (Optional, 10 digits)",
+            placeholder="e.g., 9840012345",
+            max_chars=12,
+            key="wa_cust_mobile",
+        )
+    wa_text = build_whatsapp_quote_message(sel_country, wt_gms, export_tariff_df, generated_ts)
+    encoded_wa_text = urllib.parse.quote(wa_text)
+    digits_only = "".join(ch for ch in cust_mobile if ch.isdigit())
+    if len(digits_only) == 10:
+        wa_url = f"https://wa.me/91{digits_only}?text={encoded_wa_text}"
+    elif len(digits_only) > 10:
+        wa_url = f"https://wa.me/{digits_only}?text={encoded_wa_text}"
+    else:
+        wa_url = f"https://wa.me/?text={encoded_wa_text}"
+
+    with wa_col2:
+        st.write("")
+        st.write("")
+        st.link_button(
+            "💬 Share Quote Text on WhatsApp",
+            url=wa_url,
+            use_container_width=True,
+        )
+
+    with wa_col3:
+        st.write("")
+        if HAS_REPORTLAB and pdf_bytes is not None:
+            render_whatsapp_pdf_share_button(
+                pdf_bytes=pdf_bytes,
+                filename=f"India_Post_Tariff_{safe_country}_{wt_gms}g.pdf",
+                title_text=f"India Post Tariff Quote - {sel_country} ({wt_gms}g)",
+                share_body_text=f"India Post International Tariff Quote for {sel_country} ({wt_gms} g)",
+            )
+        else:
+            st.caption("Enable `reportlab` for PDF file share.")
 
     # 2. Complete Postal Tariff Export across All Destinations & Categories (250g, 500g, 1 Kg .. Max Weight)
     render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="calc_tab")

@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import sqlite3
 import urllib.parse
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -80,6 +81,7 @@ EXCEL_FILE = "India_Post_International_Tariff_Delay_Alert_Calculator-v9.xlsx"
 IPGX_CONFIG_FILE = "ipgx_config.json"
 ROUTING_CONFIG_FILE = "routing_config.json"
 LEG_MASTER_FILE = "leg_master_config.json"
+ROUTING_DB_FILE = "portal_routing.db"
 
 
 def get_ist_timestamp():
@@ -117,7 +119,7 @@ def set_ipgx_fuel(val):
 
 
 # =========================================================
-# SEPARATE MASTER DATA FOR LEG 1 AND LEG 2 SECTORS
+# SQLITE DATABASE FOR ROUTING & LEG 1 / LEG 2 MASTER DATA
 # =========================================================
 DEFAULT_LEG_MASTER = [
     {"Leg Type": "LEG 1", "Route Code": "MAA-DIRECT-DXB", "Airline Name": "Emirates", "Flight No.": "EK-543 / EK-545", "Origin Hub": "Chennai (MAA)", "Transit / Gateway Hub": "Dubai (DXB)", "Sector Label": "Emirates EK-543 (MAA → DXB)"},
@@ -132,44 +134,6 @@ DEFAULT_LEG_MASTER = [
     {"Leg Type": "LEG 2", "Route Code": "SIN-APAC-ONW", "Airline Name": "Singapore Airlines", "Flight No.": "SQ-Connecting", "Origin Hub": "Singapore (SIN)", "Transit / Gateway Hub": "Onward Destination", "Sector Label": "Singapore Airlines Onward (SIN → Dest)"},
     {"Leg Type": "LEG 2", "Route Code": "FRA-USA-ONW", "Airline Name": "Lufthansa", "Flight No.": "LH-400", "Origin Hub": "Frankfurt (FRA)", "Transit / Gateway Hub": "New York (JFK)", "Sector Label": "Lufthansa LH-400 (FRA → JFK)"},
 ]
-
-
-def load_leg_master():
-    if os.path.exists(LEG_MASTER_FILE):
-        try:
-            with open(LEG_MASTER_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, list) and len(data) > 0:
-                    df = pd.DataFrame(data)
-                    for col in ["Leg Type", "Route Code", "Airline Name", "Flight No.", "Origin Hub", "Transit / Gateway Hub", "Sector Label"]:
-                        if col not in df.columns:
-                            df[col] = ""
-                    return df[["Leg Type", "Route Code", "Airline Name", "Flight No.", "Origin Hub", "Transit / Gateway Hub", "Sector Label"]]
-        except Exception:
-            pass
-    return pd.DataFrame(DEFAULT_LEG_MASTER)
-
-
-def save_leg_master(df_legs):
-    clean = df_legs.dropna(subset=["Sector Label"]).copy()
-    clean = clean[clean["Sector Label"].astype(str).str.strip() != ""]
-    records = []
-    for _, r in clean.iterrows():
-        ltype = str(r.get("Leg Type", "LEG 1")).strip()
-        if ltype not in ["LEG 1", "LEG 2"]:
-            ltype = "LEG 1"
-        records.append({
-            "Leg Type": ltype,
-            "Route Code": str(r.get("Route Code", "") or "").strip(),
-            "Airline Name": str(r.get("Airline Name", "") or "").strip(),
-            "Flight No.": str(r.get("Flight No.", "") or "").strip(),
-            "Origin Hub": str(r.get("Origin Hub", "") or "").strip(),
-            "Transit / Gateway Hub": str(r.get("Transit / Gateway Hub", "") or "").strip(),
-            "Sector Label": str(r.get("Sector Label", "") or "").strip(),
-        })
-    with open(LEG_MASTER_FILE, "w", encoding="utf-8") as f:
-        json.dump(records, f, indent=2)
-
 
 DIRECT_MODE_OPTIONS = [
     "Direct from Chennai (MAA)",
@@ -203,81 +167,252 @@ def derive_effective_routing_path(conn_type, direct_mode, transit_country, leg1_
     return "Via Foreign Transit Hub (LEG 1 + LEG 2)"
 
 
-def load_routing_data(country_list):
-    """Loads destination airline routing records including Direct (MAA / Ramp BOM / Ramp DEL), Transit via Other Country, and Suspended."""
-    saved_map = {}
-    if os.path.exists(ROUTING_CONFIG_FILE):
-        try:
-            with open(ROUTING_CONFIG_FILE, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-                if isinstance(raw, dict):
-                    saved_map = raw
-                elif isinstance(raw, list):
-                    for item in raw:
-                        c = str(item.get("Destination", "")).strip()
-                        if c:
-                            saved_map[c] = item
-        except Exception:
+def get_routing_db_conn():
+    conn = sqlite3.connect(ROUTING_DB_FILE, check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    return conn
+
+
+def init_routing_db(country_list):
+    """Creates indexed SQLite tables (`routing_master` and `leg_sector_master`) and migrates legacy JSON files once."""
+    conn = get_routing_db_conn()
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS leg_sector_master (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                leg_type TEXT NOT NULL,
+                route_code TEXT DEFAULT '',
+                airline_name TEXT DEFAULT '',
+                flight_no TEXT DEFAULT '',
+                origin_hub TEXT DEFAULT '',
+                gateway_hub TEXT DEFAULT '',
+                sector_label TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_leg_type ON leg_sector_master(leg_type);
+
+            CREATE TABLE IF NOT EXISTS routing_master (
+                destination TEXT PRIMARY KEY,
+                connectivity_type TEXT NOT NULL,
+                direct_mode TEXT DEFAULT '—',
+                routing_classification TEXT NOT NULL,
+                transit_country TEXT DEFAULT '—',
+                transit_type TEXT DEFAULT '—',
+                suspension_type TEXT DEFAULT '—',
+                leg1_sector TEXT DEFAULT '',
+                leg2_sector TEXT DEFAULT '',
+                remarks TEXT DEFAULT '',
+                updated_at TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_routing_conn ON routing_master(connectivity_type);
+            CREATE INDEX IF NOT EXISTS idx_routing_class ON routing_master(routing_classification);
+            """
+        )
+
+        # 1. Seed / migrate leg_sector_master if empty
+        leg_cnt = conn.execute("SELECT COUNT(*) FROM leg_sector_master").fetchone()[0]
+        if leg_cnt == 0:
+            seed_legs = DEFAULT_LEG_MASTER
+            if os.path.exists(LEG_MASTER_FILE):
+                try:
+                    with open(LEG_MASTER_FILE, "r", encoding="utf-8") as f:
+                        raw_legs = json.load(f)
+                        if isinstance(raw_legs, list) and len(raw_legs) > 0:
+                            seed_legs = raw_legs
+                except Exception:
+                    pass
+            conn.executemany(
+                """
+                INSERT INTO leg_sector_master (leg_type, route_code, airline_name, flight_no, origin_hub, gateway_hub, sector_label)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        str(r.get("Leg Type", "LEG 1")).strip() or "LEG 1",
+                        str(r.get("Route Code", "") or "").strip(),
+                        str(r.get("Airline Name", "") or "").strip(),
+                        str(r.get("Flight No.", "") or "").strip(),
+                        str(r.get("Origin Hub", "") or "").strip(),
+                        str(r.get("Transit / Gateway Hub", "") or "").strip(),
+                        str(r.get("Sector Label", "") or "").strip(),
+                    )
+                    for r in seed_legs
+                    if str(r.get("Sector Label", "") or "").strip()
+                ],
+            )
+
+        # 2. Seed / sync routing_master with all countries in country_list
+        existing_dests = {row[0] for row in conn.execute("SELECT destination FROM routing_master").fetchall()}
+        missing_dests = [c for c in country_list if c not in existing_dests]
+        if missing_dests:
             saved_map = {}
+            if os.path.exists(ROUTING_CONFIG_FILE):
+                try:
+                    with open(ROUTING_CONFIG_FILE, "r", encoding="utf-8") as f:
+                        raw = json.load(f)
+                        if isinstance(raw, dict):
+                            saved_map = raw
+                        elif isinstance(raw, list):
+                            for item in raw:
+                                c_name = str(item.get("Destination", "")).strip()
+                                if c_name:
+                                    saved_map[c_name] = item
+                except Exception:
+                    saved_map = {}
 
-    rows = []
-    for c in country_list:
-        rec = saved_map.get(c, {})
-        raw_conn = str(rec.get("Connectivity Type", "Transit via Other Country (LEG 1 + LEG 2)")).strip()
-        if raw_conn == "Suspended" or raw_conn.startswith("Suspended"):
-            conn_type = "Suspended"
-            susp_type = rec.get("Suspension Type", "Temporary Suspension")
-            if susp_type not in ["Temporary Suspension", "No Service Available"]:
-                susp_type = "Temporary Suspension"
-            dir_mode = "—"
-            transit_country = "—"
-            transit_mode = "—"
-            leg1 = "—"
-            leg2 = "—"
-        elif raw_conn.startswith("Direct"):
-            conn_type = "Direct"
-            susp_type = "—"
-            raw_dm = str(rec.get("Direct Mode", "Direct from Chennai (MAA)")).strip()
-            if raw_dm in ["Airlift from Chennai (MAA)", "Direct from Chennai (MAA)"]:
-                dir_mode = "Direct from Chennai (MAA)"
-            elif "Mumbai" in raw_dm or "BOM" in raw_dm:
-                dir_mode = "Ramp Transfer via Mumbai (BOM)"
-            elif "Delhi" in raw_dm or "DEL" in raw_dm or raw_dm == "Ramp Transfer":
-                dir_mode = "Ramp Transfer via Delhi (DEL)"
-            else:
-                dir_mode = "Direct from Chennai (MAA)"
-            transit_country = "—"
-            transit_mode = "—"
-            leg1 = rec.get("LEG 1 Airline & Sector", "")
-            leg2 = rec.get("LEG 2 Airline & Sector", "") if "Ramp Transfer" in dir_mode else "—"
-        else:
-            conn_type = "Transit via Other Country (LEG 1 + LEG 2)"
-            susp_type = "—"
-            dir_mode = "—"
-            transit_country = str(rec.get("Transit Country", "") or "").strip()
-            t_mode = str(rec.get("Transit Type", "Closed Transit")).strip()
-            transit_mode = t_mode if t_mode in ["Closed Transit", "Open Transit"] else "Closed Transit"
-            leg1 = rec.get("LEG 1 Airline & Sector", "")
-            leg2 = rec.get("LEG 2 Airline & Sector", "")
+            ts_init = get_ist_timestamp()
+            insert_rows = []
+            for c in missing_dests:
+                rec = saved_map.get(c, {})
+                raw_conn = str(rec.get("Connectivity Type", "Transit via Other Country (LEG 1 + LEG 2)")).strip()
+                if raw_conn == "Suspended" or raw_conn.startswith("Suspended"):
+                    conn_type = "Suspended"
+                    susp_type = rec.get("Suspension Type", "Temporary Suspension")
+                    if susp_type not in ["Temporary Suspension", "No Service Available"]:
+                        susp_type = "Temporary Suspension"
+                    dir_mode, transit_country, transit_mode, leg1, leg2 = "—", "—", "—", "—", "—"
+                elif raw_conn.startswith("Direct"):
+                    conn_type = "Direct"
+                    susp_type = "—"
+                    raw_dm = str(rec.get("Direct Mode", "Direct from Chennai (MAA)")).strip()
+                    if raw_dm in ["Airlift from Chennai (MAA)", "Direct from Chennai (MAA)"]:
+                        dir_mode = "Direct from Chennai (MAA)"
+                    elif "Mumbai" in raw_dm or "BOM" in raw_dm:
+                        dir_mode = "Ramp Transfer via Mumbai (BOM)"
+                    elif "Delhi" in raw_dm or "DEL" in raw_dm or raw_dm == "Ramp Transfer":
+                        dir_mode = "Ramp Transfer via Delhi (DEL)"
+                    else:
+                        dir_mode = "Direct from Chennai (MAA)"
+                    transit_country, transit_mode = "—", "—"
+                    leg1 = str(rec.get("LEG 1 Airline & Sector", "") or "").strip()
+                    leg2 = str(rec.get("LEG 2 Airline & Sector", "") or "").strip() if "Ramp Transfer" in dir_mode else "—"
+                else:
+                    conn_type = "Transit via Other Country (LEG 1 + LEG 2)"
+                    susp_type, dir_mode = "—", "—"
+                    transit_country = str(rec.get("Transit Country", "") or "").strip() or "—"
+                    t_mode = str(rec.get("Transit Type", "Closed Transit")).strip()
+                    transit_mode = t_mode if t_mode in ["Closed Transit", "Open Transit"] else "Closed Transit"
+                    leg1 = str(rec.get("LEG 1 Airline & Sector", "") or "").strip()
+                    leg2 = str(rec.get("LEG 2 Airline & Sector", "") or "").strip()
 
-        eff_route = derive_effective_routing_path(conn_type, dir_mode, transit_country, leg1, leg2)
-        rows.append({
-            "Destination": c,
-            "Connectivity Type": conn_type,
-            "Direct / Ramp Option": dir_mode,
-            "Routing Classification": eff_route,
-            "Transit Country": transit_country if transit_country else ("—" if conn_type != "Transit via Other Country (LEG 1 + LEG 2)" else ""),
-            "Transit Type": transit_mode,
-            "Suspension Type": susp_type,
-            "LEG 1 Airline & Sector": leg1,
-            "LEG 2 Airline & Sector": leg2,
-            "Remarks": rec.get("Remarks", ""),
-        })
-    return pd.DataFrame(rows)
+                eff_route = derive_effective_routing_path(conn_type, dir_mode, transit_country, leg1, leg2)
+                remarks = str(rec.get("Remarks", "") or "").strip()
+                insert_rows.append((c, conn_type, dir_mode, eff_route, transit_country, transit_mode, susp_type, leg1, leg2, remarks, ts_init))
+
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO routing_master
+                (destination, connectivity_type, direct_mode, routing_classification, transit_country, transit_type, suspension_type, leg1_sector, leg2_sector, remarks, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                insert_rows,
+            )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner=False)
+def load_leg_master_cached():
+    conn = get_routing_db_conn()
+    try:
+        df = pd.read_sql_query(
+            """
+            SELECT
+                leg_type AS "Leg Type",
+                route_code AS "Route Code",
+                airline_name AS "Airline Name",
+                flight_no AS "Flight No.",
+                origin_hub AS "Origin Hub",
+                gateway_hub AS "Transit / Gateway Hub",
+                sector_label AS "Sector Label"
+            FROM leg_sector_master
+            ORDER BY leg_type ASC, id ASC
+            """,
+            conn,
+        )
+        return df
+    finally:
+        conn.close()
+
+
+def load_leg_master():
+    return load_leg_master_cached()
+
+
+def save_leg_master(df_legs):
+    clean = df_legs.dropna(subset=["Sector Label"]).copy()
+    clean = clean[clean["Sector Label"].astype(str).str.strip() != ""]
+    records = []
+    for _, r in clean.iterrows():
+        ltype = str(r.get("Leg Type", "LEG 1")).strip()
+        if ltype not in ["LEG 1", "LEG 2"]:
+            ltype = "LEG 1"
+        records.append((
+            ltype,
+            str(r.get("Route Code", "") or "").strip(),
+            str(r.get("Airline Name", "") or "").strip(),
+            str(r.get("Flight No.", "") or "").strip(),
+            str(r.get("Origin Hub", "") or "").strip(),
+            str(r.get("Transit / Gateway Hub", "") or "").strip(),
+            str(r.get("Sector Label", "") or "").strip(),
+        ))
+    conn = get_routing_db_conn()
+    try:
+        conn.execute("DELETE FROM leg_sector_master")
+        conn.executemany(
+            """
+            INSERT INTO leg_sector_master (leg_type, route_code, airline_name, flight_no, origin_hub, gateway_hub, sector_label)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            records,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    load_leg_master_cached.clear()
+
+
+@st.cache_data(show_spinner=False)
+def load_routing_data_cached():
+    conn = get_routing_db_conn()
+    try:
+        df = pd.read_sql_query(
+            """
+            SELECT
+                destination AS "Destination",
+                connectivity_type AS "Connectivity Type",
+                direct_mode AS "Direct / Ramp Option",
+                routing_classification AS "Routing Classification",
+                transit_country AS "Transit Country",
+                transit_type AS "Transit Type",
+                suspension_type AS "Suspension Type",
+                leg1_sector AS "LEG 1 Airline & Sector",
+                leg2_sector AS "LEG 2 Airline & Sector",
+                remarks AS "Remarks"
+            FROM routing_master
+            ORDER BY destination ASC
+            """,
+            conn,
+        )
+        return df
+    finally:
+        conn.close()
+
+
+def load_routing_data(country_list):
+    """Fast indexed SQLite lookup for destination airline routing records."""
+    df = load_routing_data_cached()
+    if country_list:
+        df = df[df["Destination"].isin(country_list)].reset_index(drop=True)
+    return df
 
 
 def save_routing_data(df_routing):
-    payload = {}
+    ts_now = get_ist_timestamp()
+    rows_to_upsert = []
     for _, row in df_routing.iterrows():
         dest = str(row["Destination"]).strip()
         if not dest:
@@ -287,55 +422,56 @@ def save_routing_data(df_routing):
             susp_type = str(row.get("Suspension Type", "Temporary Suspension")).strip()
             if susp_type not in ["Temporary Suspension", "No Service Available"]:
                 susp_type = "Temporary Suspension"
-            payload[dest] = {
-                "Destination": dest,
-                "Connectivity Type": "Suspended",
-                "Direct Mode": "—",
-                "Transit Country": "—",
-                "Transit Type": "—",
-                "Suspension Type": susp_type,
-                "LEG 1 Airline & Sector": "—",
-                "LEG 2 Airline & Sector": "—",
-                "Remarks": str(row.get("Remarks", "") or "").strip(),
-            }
+            dir_mode, t_country, t_mode, leg1, leg2 = "—", "—", "—", "—", "—"
         elif conn_type == "Direct":
+            susp_type = "—"
             direct_mode = str(row.get("Direct / Ramp Option", row.get("Direct Mode", "Direct from Chennai (MAA)"))).strip()
             if direct_mode not in DIRECT_MODE_OPTIONS:
                 direct_mode = "Direct from Chennai (MAA)"
-            leg2_clean = str(row.get("LEG 2 Airline & Sector", "") or "").strip() if "Ramp Transfer" in direct_mode else "—"
-            payload[dest] = {
-                "Destination": dest,
-                "Connectivity Type": "Direct",
-                "Direct Mode": direct_mode,
-                "Transit Country": "—",
-                "Transit Type": "—",
-                "Suspension Type": "—",
-                "LEG 1 Airline & Sector": str(row.get("LEG 1 Airline & Sector", "") or "").strip(),
-                "LEG 2 Airline & Sector": leg2_clean if leg2_clean else "—",
-                "Remarks": str(row.get("Remarks", "") or "").strip(),
-            }
+            dir_mode = direct_mode
+            t_country, t_mode = "—", "—"
+            leg1 = str(row.get("LEG 1 Airline & Sector", "") or "").strip()
+            leg2_raw = str(row.get("LEG 2 Airline & Sector", "") or "").strip()
+            leg2 = (leg2_raw if leg2_raw else "—") if "Ramp Transfer" in dir_mode else "—"
         else:
-            t_country = str(row.get("Transit Country", "") or "").strip()
-            if t_country == "—":
-                t_country = ""
-            t_mode = str(row.get("Transit Type", "Closed Transit")).strip()
-            if t_mode not in ["Closed Transit", "Open Transit"]:
-                t_mode = "Closed Transit"
-            payload[dest] = {
-                "Destination": dest,
-                "Connectivity Type": "Transit via Other Country (LEG 1 + LEG 2)",
-                "Direct Mode": "—",
-                "Transit Country": t_country,
-                "Transit Type": t_mode,
-                "Suspension Type": "—",
-                "LEG 1 Airline & Sector": str(row.get("LEG 1 Airline & Sector", "") or "").strip(),
-                "LEG 2 Airline & Sector": str(row.get("LEG 2 Airline & Sector", "") or "").strip(),
-                "Remarks": str(row.get("Remarks", "") or "").strip(),
-            }
-    with open(ROUTING_CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
+            conn_type = "Transit via Other Country (LEG 1 + LEG 2)"
+            susp_type, dir_mode = "—", "—"
+            raw_tc = str(row.get("Transit Country", "") or "").strip()
+            t_country = raw_tc if raw_tc else "—"
+            raw_tm = str(row.get("Transit Type", "Closed Transit")).strip()
+            t_mode = raw_tm if raw_tm in ["Closed Transit", "Open Transit"] else "Closed Transit"
+            leg1 = str(row.get("LEG 1 Airline & Sector", "") or "").strip()
+            leg2 = str(row.get("LEG 2 Airline & Sector", "") or "").strip()
 
+        eff_route = derive_effective_routing_path(conn_type, dir_mode, t_country, leg1, leg2)
+        remarks = str(row.get("Remarks", "") or "").strip()
+        rows_to_upsert.append((dest, conn_type, dir_mode, eff_route, t_country, t_mode, susp_type, leg1, leg2, remarks, ts_now))
 
+    conn = get_routing_db_conn()
+    try:
+        conn.executemany(
+            """
+            INSERT INTO routing_master
+            (destination, connectivity_type, direct_mode, routing_classification, transit_country, transit_type, suspension_type, leg1_sector, leg2_sector, remarks, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(destination) DO UPDATE SET
+                connectivity_type=excluded.connectivity_type,
+                direct_mode=excluded.direct_mode,
+                routing_classification=excluded.routing_classification,
+                transit_country=excluded.transit_country,
+                transit_type=excluded.transit_type,
+                suspension_type=excluded.suspension_type,
+                leg1_sector=excluded.leg1_sector,
+                leg2_sector=excluded.leg2_sector,
+                remarks=excluded.remarks,
+                updated_at=excluded.updated_at
+            """,
+            rows_to_upsert,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    load_routing_data_cached.clear()
 
 def generate_routing_template_excel(routing_df, leg_master_df, country_list):
     """Generates a pre-populated Excel template (.xlsx) with dropdown validations for Routing Configuration and LEG 1/LEG 2 Master."""
@@ -1323,19 +1459,33 @@ def render_whatsapp_pdf_share_button(pdf_bytes, filename, title_text, share_body
     components.html(html_snippet, height=68)
 
 
+@st.cache_data(show_spinner=False)
+def get_cached_complete_tariff_bundle(df_countries, df_avail, fuel_pct, bucket_ts):
+    complete_df = build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct)
+    xlsx_b = generate_tariff_excel("All_Destinations", 0, complete_df, None, bucket_ts, is_all_destinations=True)
+    csv_b = complete_df.to_csv(index=False).encode("utf-8-sig")
+    pdf_b = generate_tariff_pdf("All_Destinations", 0, complete_df, None, bucket_ts, is_all_destinations=True) if HAS_REPORTLAB else None
+    return xlsx_b, csv_b, pdf_b
+
+
 def render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix):
-    """Renders universal Excel, CSV, and PDF download buttons for the complete multi-slab postal tariff across all destinations & categories."""
+    """Renders on-demand Excel, CSV, and PDF download buttons for the complete multi-slab postal tariff across all destinations & categories."""
     st.divider()
     st.markdown("#### 📦 Download Complete Postal Tariff (All Destinations & All Categories: 250g, 500g, 1 Kg – Max Weight)")
     st.caption(
         f"Exports the complete tariff schedule across all {len(df_countries)} destinations and all 5 postal categories "
         "(EMS Documents, EMS Merchandise, Air Parcel, ITPS, and IPGX) for 250g, 500g, 1 Kg, and every 1 Kg step up to the maximum weight."
     )
-    complete_df = build_complete_tariff_schedule_df(df_countries, df_avail, fuel_pct)
-    ts_now = get_ist_timestamp()
+    ready_flag_key = f"{key_prefix}_complete_ready"
+    if not st.session_state.get(ready_flag_key, False):
+        if st.button("⚡ Generate Complete Tariff Files (Excel, CSV & PDF)", key=f"{key_prefix}_gen_btn"):
+            st.session_state[ready_flag_key] = True
+            st.rerun()
+        return
 
-    all_excel_bytes = generate_tariff_excel("All_Destinations", 0, complete_df, None, ts_now, is_all_destinations=True)
-    all_csv_bytes = complete_df.to_csv(index=False).encode("utf-8-sig")
+    with st.spinner("Preparing Complete Tariff files..."):
+        ts_now = get_ist_timestamp()
+        all_excel_bytes, all_csv_bytes, all_pdf_bytes = get_cached_complete_tariff_bundle(df_countries, df_avail, fuel_pct, ts_now)
 
     b1, b2, b3 = st.columns(3)
     with b1:
@@ -1357,8 +1507,7 @@ def render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, ke
             key=f"{key_prefix}_complete_csv",
         )
     with b3:
-        if HAS_REPORTLAB:
-            all_pdf_bytes = generate_tariff_pdf("All_Destinations", 0, complete_df, None, ts_now, is_all_destinations=True)
+        if HAS_REPORTLAB and all_pdf_bytes is not None:
             st.download_button(
                 label="📄 Download Complete Tariff (PDF .pdf)",
                 data=all_pdf_bytes,
@@ -1371,11 +1520,17 @@ def render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, ke
             st.info("Add `reportlab` to `requirements.txt` for PDF.")
 
 
-def load_data(path):
+@st.cache_data(show_spinner=False)
+def load_data_cached(path, mtime):
     lk = pd.read_excel(path, sheet_name="LookupLists").iloc[:, 4:17].dropna(subset=["Country_Name"]).copy()
     av = pd.read_excel(path, sheet_name="Service Availability Master", header=3).dropna(subset=["Country / Destination"]).copy()
     dl = pd.read_excel(path, sheet_name="Delay in Delivery List", header=3).dropna(subset=["Country / Destination ▼"]).copy()
     return lk, av, dl
+
+
+def load_data(path):
+    mtime = os.path.getmtime(path) if os.path.exists(path) else 0
+    return load_data_cached(path, mtime)
 
 
 def save_avail(path, df_u):
@@ -1388,6 +1543,7 @@ def save_avail(path, df_u):
             r = rmap[cn]
             ws.cell(r, 3).value, ws.cell(r, 5).value, ws.cell(r, 7).value, ws.cell(r, 9).value = row.iloc[2], row.iloc[4], row.iloc[6], row.iloc[8]
     wb.save(path)
+    load_data_cached.clear()
 
 
 def save_delays(path, df_u):
@@ -1408,6 +1564,7 @@ def save_delays(path, df_u):
         dv = row.get("Est. Delay (Days)")
         ws.cell(r, 6).value = int(dv) if pd.notna(dv) and str(dv).strip() != "" else None
     wb.save(path)
+    load_data_cached.clear()
 
 
 @st.dialog("🚫 Service Not Available", width="small")
@@ -1449,6 +1606,7 @@ if not os.path.exists(EXCEL_FILE):
 
 df_countries, df_avail, df_delay = load_data(EXCEL_FILE)
 country_list = sorted(df_countries["Country_Name"].unique().tolist())
+init_routing_db(country_list)
 
 role = st.session_state.authenticated_role
 is_cust, is_pa, is_fpo, is_sup = role == "Marketing Executive", role == "Booking Counter PA", role == "FPO User", role == "Supervisor"
@@ -1783,31 +1941,36 @@ if is_fpo:
         summary_df = pd.DataFrame(summary_rows)
         st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
-        route_ts = get_ist_timestamp()
-        route_excel_bytes = generate_routing_excel(summary_df, routing_df, leg_master_df, route_ts)
-        rdl1, rdl2, _ = st.columns([1.5, 1.5, 2.0])
-        with rdl1:
-            st.download_button(
-                label="📥 Download All Destinations Routing (Excel)",
-                data=route_excel_bytes,
-                file_name="India_Post_All_Destinations_Routing.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                key="fpo_dl_routing_excel",
-            )
-        with rdl2:
-            if HAS_REPORTLAB:
-                route_pdf_bytes = generate_routing_pdf(summary_df, routing_df, route_ts)
+        if not st.session_state.get("fpo_routing_export_ready", False):
+            if st.button("⚡ Prepare All Destinations Routing Export (Excel & PDF)", key="fpo_prep_routing_btn"):
+                st.session_state["fpo_routing_export_ready"] = True
+                st.rerun()
+        else:
+            route_ts = get_ist_timestamp()
+            route_excel_bytes = generate_routing_excel(summary_df, routing_df, leg_master_df, route_ts)
+            rdl1, rdl2, _ = st.columns([1.5, 1.5, 2.0])
+            with rdl1:
                 st.download_button(
-                    label="📄 Download All Destinations Routing (PDF)",
-                    data=route_pdf_bytes,
-                    file_name="India_Post_All_Destinations_Routing.pdf",
-                    mime="application/pdf",
+                    label="📥 Download All Destinations Routing (Excel)",
+                    data=route_excel_bytes,
+                    file_name="India_Post_All_Destinations_Routing.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     use_container_width=True,
-                    key="fpo_dl_routing_pdf",
+                    key="fpo_dl_routing_excel",
                 )
-            else:
-                st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
+            with rdl2:
+                if HAS_REPORTLAB:
+                    route_pdf_bytes = generate_routing_pdf(summary_df, routing_df, route_ts)
+                    st.download_button(
+                        label="📄 Download All Destinations Routing (PDF)",
+                        data=route_pdf_bytes,
+                        file_name="India_Post_All_Destinations_Routing.pdf",
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key="fpo_dl_routing_pdf",
+                    )
+                else:
+                    st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
 
         st.divider()
         st.markdown("#### 🗺️ Destination-Wise Airline Routing Directory (Direct MAA, Ramp BOM/DEL, Via BOM/DEL & Suspended)")

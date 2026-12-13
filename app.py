@@ -73,28 +73,72 @@ st.markdown(
         div[data-testid="stDialog"] div[role="dialog"] {
             max-width: 440px !important; border: 2px solid #CE2029 !important; border-top: 5px solid #FFCC00 !important; border-radius: 10px !important; padding: 14px 18px !important;
         }
-        /* Transparent icon-only buttons inside O.M. & Notifications rows */
-        .om-icon-actions button,
-        .om-icon-actions a {
+        /* Responsive transparent icon-only buttons inside O.M. & Notifications rows (Desktop & Mobile) */
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] {
+            gap: 2px !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            min-width: 0 !important;
+            flex: 1 1 0% !important;
+            padding: 0 !important;
+            overflow: visible !important;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button,
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] a {
             background: transparent !important;
             background-color: transparent !important;
             border: none !important;
             box-shadow: none !important;
-            padding: 2px 4px !important;
+            padding: 2px !important;
+            margin: 0 auto !important;
+            min-width: 24px !important;
+            width: 100% !important;
             min-height: 28px !important;
             height: 28px !important;
-            font-size: 1.15rem !important;
+            font-size: 1.0rem !important;
             line-height: 1 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            overflow: visible !important;
             color: #8B0000 !important;
             transition: transform 0.15s ease !important;
         }
-        .om-icon-actions button:hover,
-        .om-icon-actions a:hover {
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button p,
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] a p {
+            font-size: 1.0rem !important;
+            line-height: 1 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button:hover,
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] a:hover {
             background: transparent !important;
             background-color: transparent !important;
             border: none !important;
-            transform: scale(1.22) !important;
+            transform: scale(1.18) !important;
             color: #CE2029 !important;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) iframe {
+            max-width: 100% !important;
+            min-width: 24px !important;
+            display: block !important;
+            margin: 0 auto !important;
+        }
+        @media (max-width: 768px) {
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button,
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] a,
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button p,
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] a p {
+                font-size: 0.92rem !important;
+                min-width: 22px !important;
+                min-height: 26px !important;
+                height: 26px !important;
+                padding: 1px !important;
+            }
         }
     </style>
     """,
@@ -866,11 +910,14 @@ def _render_small_whatsapp_pdf_share_btn(pdf_bytes, filename, title_text, share_
     safe_text = json.dumps(share_body_text)
 
     html_snippet = f"""
-    <div style="font-family:sans-serif;margin:0;padding:0;display:flex;justify-content:center;align-items:center;height:28px;">
+    <!DOCTYPE html>
+    <html><body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+    <div style="font-family:sans-serif;margin:0;padding:0;display:flex;justify-content:center;align-items:center;width:100%;height:26px;">
         <button id="{btn_id}" title="Share PDF File via WhatsApp" style="
-            background:transparent;border:none;box-shadow:none;padding:2px 4px;
-            font-size:18px;line-height:1;cursor:pointer;transition:transform 0.15s ease;
-        " onmouseover="this.style.transform='scale(1.22)'" onmouseout="this.style.transform='scale(1)'">
+            background:transparent;border:none;box-shadow:none;padding:0;margin:0;
+            width:24px;height:24px;font-size:15px;line-height:1;cursor:pointer;
+            display:flex;align-items:center;justify-content:center;transition:transform 0.15s ease;
+        " onmouseover="this.style.transform='scale(1.18)'" onmouseout="this.style.transform='scale(1)'">
             📤
         </button>
     </div>
@@ -903,8 +950,9 @@ def _render_small_whatsapp_pdf_share_btn(pdf_bytes, filename, title_text, share_
             }} catch (err) {{}}
         }});
     </script>
+    </body></html>
     """
-    components.html(html_snippet, height=30)
+    components.html(html_snippet, height=28)
 
 
 @st.dialog("📄 View Order / Notification PDF", width="large")
@@ -1026,7 +1074,7 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
         st.markdown(
             """
             <div style="background-color:#F8E2E2;border-radius:8px;padding:10px 16px;margin-bottom:10px;
-                        display:grid;grid-template-columns:3.6fr 1.0fr 0.85fr 1.65fr;gap:8px;align-items:center;">
+                        display:grid;grid-template-columns:3.35fr 1.0fr 0.85fr 1.9fr;gap:8px;align-items:center;">
                 <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;">TITLE</span>
                 <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;text-align:center;">ORDER DATE</span>
                 <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;text-align:center;">TYPE / SIZE</span>
@@ -1046,12 +1094,12 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
             up_on = str(row["Uploaded On"])
             size_lbl = str(row["_size_lbl"])
 
-            c_title, c_date, c_size, c_act = st.columns([3.6, 1.0, 0.85, 1.65], vertical_alignment="center")
+            c_title, c_date, c_size, c_act = st.columns([3.35, 1.0, 0.85, 1.9], vertical_alignment="center")
 
             with c_title:
                 st.markdown(
                     f"""
-                    <div style="padding:6px 6px;">
+                    <div class="om-row-marker" style="padding:6px 6px;">
                         <div style="display:flex;align-items:flex-start;gap:10px;">
                             <span style="color:#A62626;font-size:1.2rem;line-height:1.25;">📄</span>
                             <div>

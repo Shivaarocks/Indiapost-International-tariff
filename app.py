@@ -885,21 +885,52 @@ def _render_small_whatsapp_pdf_share_btn(pdf_bytes, filename, title_text, share_
     components.html(html_snippet, height=35)
 
 
+@st.dialog("📄 View Order / Notification PDF", width="large")
+def popup_view_om_pdf(doc_type, order_dt, up_on, subj, fname, fpath):
+    """Modal PDF viewer opened when the user clicks the 'VIEW' button on any order row."""
+    st.markdown(
+        f'<div style="background:#FFFDF6;border:1.5px solid #FFCC00;border-left:5px solid #CE2029;padding:8px 12px;border-radius:6px;margin-bottom:8px;">'
+        f'<div style="font-size:0.78rem;color:#8B0000;font-weight:700;">{doc_type} &nbsp;|&nbsp; 📅 Order Date: {order_dt} &nbsp;|&nbsp; 🕒 Uploaded: {up_on}</div>'
+        f'<div style="font-size:0.95rem;font-weight:800;color:#1F1F1F;margin-top:2px;">{subj}</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+    if os.path.exists(fpath):
+        with open(fpath, "rb") as pf:
+            pdf_bytes = pf.read()
+        d_col, c_col = st.columns([1.2, 1.0])
+        with d_col:
+            st.download_button(
+                label="📥 Download PDF",
+                data=pdf_bytes,
+                file_name=fname,
+                mime="application/pdf",
+                use_container_width=True,
+                key=f"dlg_dl_{fname}_{order_dt}",
+            )
+        with c_col:
+            if st.button("✖ Close Viewer", use_container_width=True, key=f"dlg_close_{fname}_{order_dt}"):
+                st.rerun()
+        b64_pdf = base64.b64encode(pdf_bytes).decode("ascii")
+        viewer_html = f'<iframe src="data:application/pdf;base64,{b64_pdf}" width="100%" height="560px" style="border:2px solid #CE2029;border-radius:8px;margin-top:6px;"></iframe>'
+        components.html(viewer_html, height=575)
+    else:
+        st.warning(f"PDF file `{fname}` could not be found on disk.")
+
+
 def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
     """
-    Renders uploaded O.M., Circular, and Public Notice PDFs in the clean India Post directory layout:
-      - Top Filter Toolbar: Search box, Sort By (Order Release Date & Upload Date), Category filter, Items per page
-      - Column Header Strip: TITLE | ORDER RELEASE DATE | TYPE / SIZE | ACTION
-      - Card Rows with PDF icon, bold Subject, category/upload metadata, Release Date, PDF Size badge,
-        and compact VIEW, Download, WhatsApp & Share PDF buttons + Single-Pane inline PDF viewer below/beside.
+    Renders all uploaded O.M., Circular, and Public Notice PDFs neatly in full-width rows
+    inside a single clean window (without a side-by-side preview pane), with compact VIEW,
+    Download PDF, and WhatsApp Share buttons aligned alongside each row.
     """
     om_df_raw = load_om_notifications(sort_mode="order_and_upload_desc")
     if om_df_raw.empty:
         st.info("No Office Memoranda (O.M.), Circulars, or Public Notices have been uploaded yet.")
         return
 
-    # Top Filter Toolbar (matching the 4-control layout in the reference UI)
-    tb1, tb2, tb3, tb4 = st.columns([2.2, 1.5, 1.5, 1.1])
+    # 4-control top filter toolbar
+    tb1, tb2, tb3, tb4 = st.columns([2.3, 1.6, 1.5, 1.0])
     with tb1:
         om_search = st.text_input(
             "Search within orders and notices",
@@ -956,11 +987,7 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
 
     # Pagination
     total_records = len(om_df)
-    if page_size_lbl == "All":
-        page_limit = total_records
-    else:
-        page_limit = int(page_size_lbl.split()[0])
-
+    page_limit = total_records if page_size_lbl == "All" else int(page_size_lbl.split()[0])
     total_pages = max(1, math.ceil(total_records / page_limit))
     page_num_key = f"{key_prefix}_page_num"
     cur_page = st.session_state.get(page_num_key, 1)
@@ -971,201 +998,142 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
     start_idx = (cur_page - 1) * page_limit
     page_df = om_df.iloc[start_idx : start_idx + page_limit].reset_index(drop=True)
 
-    # Track active O.M. ID selected for the inline Single-Pane PDF Viewer
-    active_sel_key = f"{key_prefix}_active_om_id"
-    valid_ids = [int(x) for x in page_df["ID"].tolist()]
-    if st.session_state.get(active_sel_key) not in valid_ids:
-        st.session_state[active_sel_key] = valid_ids[0]
-
-    # Split into Left (Clean Table-Card Register matching screenshot) and Right (Single-Pane PDF Reader)
-    reg_col, view_col = st.columns([1.45, 1.15], gap="medium")
-
-    with reg_col:
-        # Soft rose/crimson header bar matching screenshot: TITLE | PUBLISHED / ORDER DATE | TYPE/SIZE | ACTION
+    # Single Clean Window Container with Full-Width Rows
+    with st.container(border=True):
+        # Rose-tinted header bar matching the clean directory table
         st.markdown(
             """
-            <div style="background-color:#F8E2E2;border-radius:8px;padding:10px 14px;margin-bottom:10px;
-                        display:grid;grid-template-columns:2.4fr 1.0fr 0.85fr 1.55fr;gap:8px;align-items:center;">
-                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;">TITLE</span>
-                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;">ORDER DATE</span>
-                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;">TYPE / SIZE</span>
-                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;text-align:center;">ACTION</span>
+            <div style="background-color:#F8E2E2;border-radius:8px;padding:10px 16px;margin-bottom:10px;
+                        display:grid;grid-template-columns:3.2fr 1.0fr 0.85fr 2.25fr;gap:8px;align-items:center;">
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;">TITLE</span>
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;text-align:center;">ORDER DATE</span>
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;text-align:center;">TYPE / SIZE</span>
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;text-align:center;">ACTION</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        with st.container(height=580, border=False):
-            for _, row in page_df.iterrows():
-                om_id = int(row["ID"])
-                order_dt = str(row["Date of Order Released"])
-                doc_type = str(row["Document Type"])
-                subj = str(row["Subject"])
-                fname = str(row["File Name"])
-                fpath = str(row["File Path"])
-                up_on = str(row["Uploaded On"])
-                size_lbl = str(row["_size_lbl"])
-                is_selected = (st.session_state.get(active_sel_key) == om_id)
+        for _, row in page_df.iterrows():
+            om_id = int(row["ID"])
+            order_dt = str(row["Date of Order Released"])
+            doc_type = str(row["Document Type"])
+            subj = str(row["Subject"])
+            fname = str(row["File Name"])
+            fpath = str(row["File Path"])
+            up_on = str(row["Uploaded On"])
+            size_lbl = str(row["_size_lbl"])
 
-                card_border = "2px solid #CE2029" if is_selected else "1px solid #E6E0D6"
-                card_bg = "#FFFDF6" if is_selected else "#FFFFFF"
-                viewing_pill = (
-                    '<span style="background:#FFCC00;color:#8B0000;padding:1px 7px;border-radius:4px;font-size:0.68rem;font-weight:800;margin-left:6px;">ACTIVE</span>'
-                    if is_selected
-                    else ""
-                )
+            c_title, c_date, c_size, c_act = st.columns([3.2, 1.0, 0.85, 2.25], vertical_alignment="center")
 
-                # Card Row Info (Title + Order Date + PDF Type/Size)
-                c_title, c_date, c_size, c_act = st.columns([2.35, 0.95, 0.85, 1.55], vertical_alignment="center")
-
-                with c_title:
-                    st.markdown(
-                        f"""
-                        <div style="background:{card_bg};border:{card_border};border-right:none;border-radius:8px 0 0 8px;padding:10px 12px;">
-                            <div style="display:flex;align-items:flex-start;gap:8px;">
-                                <span style="color:#A62626;font-size:1.15rem;line-height:1.2;">📄</span>
-                                <div>
-                                    <div style="font-weight:800;color:#1A1A1A;font-size:0.9rem;line-height:1.3;">
-                                        {subj}{viewing_pill}
-                                    </div>
-                                    <div style="color:#6B6B6B;font-size:0.74rem;margin-top:3px;">
-                                        🏷️ {doc_type} &nbsp;•&nbsp; Uploaded: {up_on}
-                                    </div>
+            with c_title:
+                st.markdown(
+                    f"""
+                    <div style="padding:6px 6px;">
+                        <div style="display:flex;align-items:flex-start;gap:10px;">
+                            <span style="color:#A62626;font-size:1.2rem;line-height:1.25;">📄</span>
+                            <div>
+                                <div style="font-weight:800;color:#1A1A1A;font-size:0.94rem;line-height:1.32;">
+                                    {subj}
+                                </div>
+                                <div style="color:#666666;font-size:0.76rem;margin-top:3px;">
+                                    🏷️ {doc_type} &nbsp;•&nbsp; File: {fname} &nbsp;•&nbsp; Uploaded: {up_on}
                                 </div>
                             </div>
                         </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
-                with c_date:
-                    st.markdown(
-                        f"""
-                        <div style="background:{card_bg};border-top:{card_border};border-bottom:{card_border};padding:14px 4px;text-align:center;">
-                            <span style="color:#222222;font-weight:600;font-size:0.84rem;">{order_dt}</span>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
+            with c_date:
+                st.markdown(
+                    f"<div style='text-align:center;color:#222222;font-weight:600;font-size:0.88rem;'>{order_dt}</div>",
+                    unsafe_allow_html=True,
+                )
 
-                with c_size:
-                    st.markdown(
-                        f"""
-                        <div style="background:{card_bg};border-top:{card_border};border-bottom:{card_border};padding:13px 4px;text-align:center;">
-                            <span style="color:#A62626;font-weight:700;font-size:0.78rem;border:1px solid #D9B3B3;border-radius:4px;padding:2px 5px;background:#FFF8F8;">
-                                PDF {size_lbl}
-                            </span>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
+            with c_size:
+                st.markdown(
+                    f"""
+                    <div style="text-align:center;">
+                        <span style="color:#A62626;font-weight:700;font-size:0.8rem;border:1px solid #D9B3B3;border-radius:4px;padding:3px 7px;background:#FFF8F8;">
+                            PDF {size_lbl}
+                        </span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
-                with c_act:
-                    if os.path.exists(fpath):
-                        with open(fpath, "rb") as pf:
-                            pdf_data = pf.read()
+            with c_act:
+                if os.path.exists(fpath):
+                    with open(fpath, "rb") as pf:
+                        pdf_data = pf.read()
 
-                        om_wa_msg = "\n".join([
-                            f"*INDIA POST — {doc_type}*",
-                            f"*Order Release Date:* {order_dt}",
-                            f"*Subject:* {subj}",
-                            f"*File:* {fname}",
-                            "_IBC, O/o Director, Foreign Post, Chennai 600001_",
-                        ])
-                        om_wa_url = f"https://wa.me/?text={urllib.parse.quote(om_wa_msg)}"
+                    om_wa_msg = "\n".join([
+                        f"*INDIA POST — {doc_type}*",
+                        f"*Order Release Date:* {order_dt}",
+                        f"*Subject:* {subj}",
+                        f"*File:* {fname}",
+                        "_IBC, O/o Director, Foreign Post, Chennai 600001_",
+                    ])
+                    om_wa_url = f"https://wa.me/?text={urllib.parse.quote(om_wa_msg)}"
 
-                        a1, a2 = st.columns(2, gap="small")
-                        with a1:
-                            if st.button(
-                                "👁️ VIEW",
-                                key=f"{key_prefix}_view_btn_{om_id}",
-                                use_container_width=True,
-                            ):
-                                st.session_state[active_sel_key] = om_id
+                    btn_cols = st.columns([0.95, 1.05, 0.95, 1.15, 0.55] if allow_delete else [0.95, 1.05, 0.95, 1.15], gap="small")
+                    with btn_cols[0]:
+                        if st.button(
+                            "👁️ VIEW",
+                            key=f"{key_prefix}_row_view_{om_id}",
+                            use_container_width=True,
+                        ):
+                            popup_view_om_pdf(doc_type, order_dt, up_on, subj, fname, fpath)
+                    with btn_cols[1]:
+                        st.download_button(
+                            label="📥 Download",
+                            data=pdf_data,
+                            file_name=fname,
+                            mime="application/pdf",
+                            key=f"{key_prefix}_row_dl_{om_id}",
+                            use_container_width=True,
+                        )
+                    with btn_cols[2]:
+                        st.link_button(
+                            label="💬 WA",
+                            url=om_wa_url,
+                            use_container_width=True,
+                        )
+                    with btn_cols[3]:
+                        _render_small_whatsapp_pdf_share_btn(
+                            pdf_bytes=pdf_data,
+                            filename=fname,
+                            title_text=f"{doc_type} - {subj} ({order_dt})",
+                            share_body_text=f"India Post {doc_type} ({order_dt}): {subj}",
+                            btn_id=f"{key_prefix}_row_share_pdf_{om_id}",
+                        )
+                    if allow_delete:
+                        with btn_cols[4]:
+                            if st.button("🗑️", key=f"{key_prefix}_row_del_{om_id}", use_container_width=True, help="Delete"):
+                                delete_om_notification(om_id)
                                 st.rerun()
-                        with a2:
-                            st.download_button(
-                                label="📥 PDF",
-                                data=pdf_data,
-                                file_name=fname,
-                                mime="application/pdf",
-                                key=f"{key_prefix}_dl_btn_{om_id}",
-                                use_container_width=True,
-                            )
+                else:
+                    st.caption("⚠️ File missing")
 
-                        w_cols = st.columns([1.0, 1.15, 0.55] if allow_delete else [1.0, 1.2], gap="small")
-                        with w_cols[0]:
-                            st.link_button(
-                                label="💬 WA",
-                                url=om_wa_url,
-                                use_container_width=True,
-                            )
-                        with w_cols[1]:
-                            _render_small_whatsapp_pdf_share_btn(
-                                pdf_bytes=pdf_data,
-                                filename=fname,
-                                title_text=f"{doc_type} - {subj} ({order_dt})",
-                                share_body_text=f"India Post {doc_type} ({order_dt}): {subj}",
-                                btn_id=f"{key_prefix}_share_pdf_btn_{om_id}",
-                            )
-                        if allow_delete:
-                            with w_cols[2]:
-                                if st.button("🗑️", key=f"{key_prefix}_del_btn_{om_id}", use_container_width=True, help="Delete"):
-                                    delete_om_notification(om_id)
-                                    st.rerun()
-                    else:
-                        st.caption("⚠️ File missing")
-
-                st.markdown('<div style="height:6px;"></div>', unsafe_allow_html=True)
+            st.markdown('<hr style="margin:6px 0;border:none;border-top:1px solid #ECE6D8;"/>', unsafe_allow_html=True)
 
         if total_pages > 1:
-            p_prev, p_info, p_next = st.columns([1, 2, 1])
+            p_prev, p_info, p_next = st.columns([1, 2.5, 1])
             with p_prev:
                 if st.button("← Previous", disabled=(cur_page <= 1), key=f"{key_prefix}_prev_pg", use_container_width=True):
                     st.session_state[page_num_key] = cur_page - 1
                     st.rerun()
             with p_info:
                 st.markdown(
-                    f"<div style='text-align:center;font-weight:700;color:#8B0000;padding-top:6px;'>Page {cur_page} of {total_pages} ({total_records} records)</div>",
+                    f"<div style='text-align:center;font-weight:700;color:#8B0000;padding-top:6px;'>Page {cur_page} of {total_pages} ({total_records} orders)</div>",
                     unsafe_allow_html=True,
                 )
             with p_next:
                 if st.button("Next →", disabled=(cur_page >= total_pages), key=f"{key_prefix}_next_pg", use_container_width=True):
                     st.session_state[page_num_key] = cur_page + 1
                     st.rerun()
-
-    with view_col:
-        sel_row = page_df[page_df["ID"] == st.session_state[active_sel_key]].iloc[0]
-        s_dt = str(sel_row["Date of Order Released"])
-        s_type = str(sel_row["Document Type"])
-        s_subj = str(sel_row["Subject"])
-        s_fname = str(sel_row["File Name"])
-        s_fpath = str(sel_row["File Path"])
-        s_up = str(sel_row["Uploaded On"])
-
-        st.markdown(
-            f"""
-            <div style="background:#F8E2E2;border-radius:8px;padding:10px 14px;margin-bottom:8px;">
-                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;">SINGLE-PANE PDF PREVIEW</span>
-            </div>
-            <div style="background:#FFFDF6;border:1.5px solid #FFCC00;border-left:5px solid #CE2029;padding:8px 12px;border-radius:6px;margin-bottom:8px;">
-                <div style="font-size:0.78rem;color:#8B0000;font-weight:700;">{s_type} &nbsp;|&nbsp; 📅 Order Date: {s_dt} &nbsp;|&nbsp; 🕒 Uploaded: {s_up}</div>
-                <div style="font-size:0.92rem;font-weight:800;color:#1F1F1F;margin-top:2px;">{s_subj}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        if os.path.exists(s_fpath):
-            with open(s_fpath, "rb") as pf_view:
-                active_pdf_bytes = pf_view.read()
-            b64_active = base64.b64encode(active_pdf_bytes).decode("ascii")
-            viewer_html = f"""
-            <iframe src="data:application/pdf;base64,{b64_active}" width="100%" height="515px" style="border:2px solid #CE2029;border-radius:8px;"></iframe>
-            """
-            components.html(viewer_html, height=525)
-        else:
-            st.warning(f"PDF file `{s_fname}` could not be found on disk.")
 
 
 def render_latest_om_banner(key_prefix="calc_latest_om"):

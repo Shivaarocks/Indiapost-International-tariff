@@ -75,14 +75,22 @@ st.markdown(
         }
         /* Responsive transparent icon-only buttons inside O.M. & Notifications rows (Desktop & Mobile) */
         div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] {
-            gap: 2px !important;
+            display: flex !important;
+            flex-direction: row !important;
             flex-wrap: nowrap !important;
+            gap: 4px !important;
             align-items: center !important;
+            justify-content: center !important;
+            width: 100% !important;
         }
-        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] > div[data-testid="column"] {
+            width: auto !important;
             min-width: 0 !important;
+            max-width: none !important;
             flex: 1 1 0% !important;
             padding: 0 !important;
+            margin: 0 !important;
             overflow: visible !important;
         }
         div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button,
@@ -93,11 +101,11 @@ st.markdown(
             box-shadow: none !important;
             padding: 2px !important;
             margin: 0 auto !important;
-            min-width: 24px !important;
+            min-width: 26px !important;
             width: 100% !important;
             min-height: 28px !important;
             height: 28px !important;
-            font-size: 1.0rem !important;
+            font-size: 1.05rem !important;
             line-height: 1 !important;
             display: flex !important;
             align-items: center !important;
@@ -108,7 +116,7 @@ st.markdown(
         }
         div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button p,
         div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] a p {
-            font-size: 1.0rem !important;
+            font-size: 1.05rem !important;
             line-height: 1 !important;
             margin: 0 !important;
             padding: 0 !important;
@@ -129,15 +137,39 @@ st.markdown(
             margin: 0 auto !important;
         }
         @media (max-width: 768px) {
+            /* Hide the desktop-only grid header and PDF size badge on narrow phone viewports */
+            .om-desktop-hdr,
+            .om-size-badge,
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has(.om-size-badge),
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] > div[data-testid="column"]:has(.om-size-badge) {
+                display: none !important;
+            }
+            /* Keep inner icon row strictly horizontal on mobile by overriding Streamlit's width:100% column rule */
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] {
+                display: flex !important;
+                flex-direction: row !important;
+                flex-wrap: nowrap !important;
+                gap: 6px !important;
+                justify-content: flex-start !important;
+                width: 100% !important;
+            }
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+            div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] > div[data-testid="column"] {
+                width: auto !important;
+                min-width: 32px !important;
+                max-width: 44px !important;
+                flex: 0 0 auto !important;
+                padding: 0 !important;
+            }
             div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button,
             div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] a,
             div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] button p,
             div[data-testid="stVerticalBlockBorderWrapper"]:has(.om-row-marker) [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] a p {
-                font-size: 0.92rem !important;
-                min-width: 22px !important;
-                min-height: 26px !important;
-                height: 26px !important;
-                padding: 1px !important;
+                font-size: 1.05rem !important;
+                min-width: 30px !important;
+                min-height: 30px !important;
+                height: 30px !important;
+                padding: 2px !important;
             }
         }
     </style>
@@ -1073,7 +1105,7 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
         # Rose-tinted header bar matching the clean directory table
         st.markdown(
             """
-            <div style="background-color:#F8E2E2;border-radius:8px;padding:10px 16px;margin-bottom:10px;
+            <div class="om-desktop-hdr" style="background-color:#F8E2E2;border-radius:8px;padding:10px 16px;margin-bottom:10px;
                         display:grid;grid-template-columns:3.35fr 1.0fr 0.85fr 1.9fr;gap:8px;align-items:center;">
                 <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;">TITLE</span>
                 <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;text-align:center;">ORDER DATE</span>
@@ -1125,7 +1157,7 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
             with c_size:
                 st.markdown(
                     f"""
-                    <div style="text-align:center;">
+                    <div class="om-size-badge" style="text-align:center;">
                         <span style="color:#A62626;font-weight:700;font-size:0.8rem;border:1px solid #D9B3B3;border-radius:4px;padding:3px 7px;background:#FFF8F8;">
                             PDF {size_lbl}
                         </span>

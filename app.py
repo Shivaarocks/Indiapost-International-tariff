@@ -637,6 +637,25 @@ def save_routing_data(df_routing):
 
 
 
+def get_latest_routing_db_timestamp(routing_df):
+    """Returns the most recent `Last Updated` timestamp recorded in `routing_master`."""
+    if routing_df is None or routing_df.empty or "Last Updated" not in routing_df.columns:
+        return "—"
+    valid_ts = [
+        str(v).strip()
+        for v in routing_df["Last Updated"].tolist()
+        if str(v).strip() not in ("", "—", "nan", "None")
+    ]
+    if not valid_ts:
+        return "—"
+    def _parse_ist(s):
+        try:
+            return datetime.strptime(s.replace(" IST", ""), "%d-%b-%Y %I:%M:%S %p")
+        except Exception:
+            return datetime.min
+    return max(valid_ts, key=_parse_ist)
+
+
 def build_routing_dashboard_whatsapp_message(kpis, summary_df, generated_ts, last_db_updated="—"):
     """Builds a WhatsApp-formatted message containing ONLY the Routing Summary Dashboard data."""
     lines = [

@@ -708,6 +708,19 @@ def save_routing_data(df_routing):
 # =========================================================
 # O.M. & CIRCULAR NOTIFICATIONS REPOSITORY (PDF VIEW & DOWNLOAD)
 # =========================================================
+def _format_file_size_label(file_path):
+    """Returns a human-readable PDF file size badge such as '2.6 MB' or '412 KB'."""
+    try:
+        if file_path and os.path.exists(file_path):
+            sz = os.path.getsize(file_path)
+            if sz >= 1024 * 1024:
+                return f"{sz / (1024 * 1024):.1f} MB"
+            return f"{max(1, round(sz / 1024))} KB"
+    except Exception:
+        pass
+    return "PDF"
+
+
 def save_om_notification_pdf(order_date_str, subject_str, category_str, uploaded_pdf_file, uploaded_by="Supervisor"):
     """Stores an uploaded O.M. or Circular PDF file on disk and records its metadata in SQLite."""
     os.makedirs(OM_UPLOAD_DIR, exist_ok=True)
@@ -730,7 +743,7 @@ def save_om_notification_pdf(order_date_str, subject_str, category_str, uploaded
             (
                 str(order_date_str).strip(),
                 str(subject_str).strip(),
-                str(category_str).strip() or "Office Memorandum",
+                str(category_str).strip() or "Office Memorandum (O.M.)",
                 uploaded_pdf_file.name,
                 stored_path,
                 uploaded_by,
@@ -742,8 +755,31 @@ def save_om_notification_pdf(order_date_str, subject_str, category_str, uploaded
         conn.close()
 
 
-def load_om_notifications():
-    """Returns all uploaded O.M. & Circular notifications ordered by newest first."""
+def _parse_om_order_date(val):
+    s = str(val or "").strip()
+    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(s, fmt)
+        except Exception:
+            pass
+    return datetime.min
+
+
+def _parse_om_upload_ts(val):
+    s = str(val or "").strip().replace(" IST", "")
+    for fmt in ("%d-%b-%Y %I:%M:%S %p", "%d-%m-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(s, fmt)
+        except Exception:
+            pass
+    return datetime.min
+
+
+def load_om_notifications(sort_mode="order_and_upload_desc"):
+    """
+    Returns all uploaded O.M. & Circular notifications.
+    Default `order_and_upload_desc` orders by Order Release Date (newest first) AND Upload Date/Time (newest first).
+    """
     conn = get_routing_db_conn()
     try:
         df = pd.read_sql_query(
@@ -758,11 +794,27 @@ def load_om_notifications():
                 uploaded_by AS "Uploaded By",
                 uploaded_at AS "Uploaded On"
             FROM om_notifications
-            ORDER BY id DESC
             """,
             conn,
         )
-        return df
+        if df.empty:
+            return df
+
+        df["_order_dt"] = df["Date of Order Released"].apply(_parse_om_order_date)
+        df["_upload_dt"] = df["Uploaded On"].apply(_parse_om_upload_ts)
+        df["_size_lbl"] = df["File Path"].apply(_format_file_size_label)
+
+        if sort_mode == "order_date_asc":
+            df = df.sort_values(by=["_order_dt", "_upload_dt", "ID"], ascending=[True, True, True])
+        elif sort_mode == "upload_date_desc":
+            df = df.sort_values(by=["_upload_dt", "_order_dt", "ID"], ascending=[False, False, False])
+        elif sort_mode == "title_asc":
+            df = df.sort_values(by=["Subject", "_order_dt"], ascending=[True, False])
+        else:
+            # Primary: Most Recent Order Release Date, Secondary: Most Recent Upload Date/Time
+            df = df.sort_values(by=["_order_dt", "_upload_dt", "ID"], ascending=[False, False, False])
+
+        return df.reset_index(drop=True)
     finally:
         conn.close()
 
@@ -784,7 +836,7 @@ def delete_om_notification(om_id):
 
 
 def _render_small_whatsapp_pdf_share_btn(pdf_bytes, filename, title_text, share_body_text, btn_id):
-    """Renders a compact, small-button WhatsApp PDF file share control for individual O.M. rows."""
+    """Renders a compact WhatsApp PDF file share button matching the clean pill styling."""
     b64_pdf = base64.b64encode(pdf_bytes).decode("ascii")
     safe_fn = json.dumps(filename)
     safe_title = json.dumps(title_text)
@@ -793,8 +845,8 @@ def _render_small_whatsapp_pdf_share_btn(pdf_bytes, filename, title_text, share_
     html_snippet = f"""
     <div style="font-family:sans-serif;margin:0;padding:0;">
         <button id="{btn_id}" title="Share PDF via WhatsApp" style="
-            width:100%;padding:5px 8px;background-color:#128C7E;color:#FFFFFF;
-            border:1.5px solid #FFCC00;border-radius:5px;font-weight:700;font-size:12px;
+            width:100%;padding:6px 10px;background-color:#128C7E;color:#FFFFFF;
+            border:1.5px solid #0E6F63;border-radius:6px;font-weight:700;font-size:12px;
             cursor:pointer;white-space:nowrap;line-height:1.25;
         ">
             📤 Share PDF
@@ -830,170 +882,277 @@ def _render_small_whatsapp_pdf_share_btn(pdf_bytes, filename, title_text, share_
         }});
     </script>
     """
-    components.html(html_snippet, height=34)
+    components.html(html_snippet, height=35)
 
 
 def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
     """
-    Renders all uploaded O.M., Circular, and Public Notice PDFs inside a single compact pane window,
-    with small inline buttons against each O.M. for:
-      - View in Single Pane
-      - Download PDF
-      - Share PDF via WhatsApp (both WhatsApp message link & native PDF file share)
-      - Delete (Supervisor only)
+    Renders uploaded O.M., Circular, and Public Notice PDFs in the clean India Post directory layout:
+      - Top Filter Toolbar: Search box, Sort By (Order Release Date & Upload Date), Category filter, Items per page
+      - Column Header Strip: TITLE | ORDER RELEASE DATE | TYPE / SIZE | ACTION
+      - Card Rows with PDF icon, bold Subject, category/upload metadata, Release Date, PDF Size badge,
+        and compact VIEW, Download, WhatsApp & Share PDF buttons + Single-Pane inline PDF viewer below/beside.
     """
-    st.markdown(
-        """
-        <div style="background:linear-gradient(135deg,#FFFDF2 0%,#FFF8E1 100%);border:2px solid #FFCC00;border-left:6px solid #CE2029;border-radius:10px;padding:12px 16px;margin-bottom:12px;">
-            <h3 style="margin:0 0 3px 0;color:#CE2029;border:none;padding:0;">📜 O.M. and Notifications</h3>
-            <p style="margin:0;color:#5C4500;font-size:0.86rem;font-weight:600;">
-                All uploaded Office Memoranda (O.M.), Circulars &amp; Public Notices in a single pane — click any row to view inline, share PDF via WhatsApp, or download PDF.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    om_df = load_om_notifications()
-    if om_df.empty:
+    om_df_raw = load_om_notifications(sort_mode="order_and_upload_desc")
+    if om_df_raw.empty:
         st.info("No Office Memoranda (O.M.), Circulars, or Public Notices have been uploaded yet.")
         return
 
-    f_col1, f_col2 = st.columns([2.3, 1.3])
-    with f_col1:
+    # Top Filter Toolbar (matching the 4-control layout in the reference UI)
+    tb1, tb2, tb3, tb4 = st.columns([2.2, 1.5, 1.5, 1.1])
+    with tb1:
         om_search = st.text_input(
-            "Search O.M. / Circular / Public Notice",
-            placeholder="Search by subject, order date, or filename...",
+            "Search within orders and notices",
+            placeholder="🔍 Search within orders and notices...",
+            label_visibility="collapsed",
             key=f"{key_prefix}_search",
         )
-    with f_col2:
-        cat_list = ["All Types"] + sorted(om_df["Document Type"].dropna().unique().tolist())
-        om_cat_filter = st.selectbox("Filter by Document Type", cat_list, key=f"{key_prefix}_cat_filter")
+    with tb2:
+        sort_labels = {
+            "Sort By: Order Release & Upload Date (Newest)": "order_and_upload_desc",
+            "Sort By: Date of Upload (Newest First)": "upload_date_desc",
+            "Sort By: Order Release Date (Oldest First)": "order_date_asc",
+            "Sort By: Subject (A → Z)": "title_asc",
+        }
+        sel_sort_lbl = st.selectbox(
+            "Sort By",
+            list(sort_labels.keys()),
+            label_visibility="collapsed",
+            key=f"{key_prefix}_sort_by",
+        )
+    with tb3:
+        cat_opts_filter = ["Category: All Types"] + sorted(om_df_raw["Document Type"].dropna().unique().tolist())
+        sel_cat_lbl = st.selectbox(
+            "Category",
+            cat_opts_filter,
+            label_visibility="collapsed",
+            key=f"{key_prefix}_cat_filter",
+        )
+    with tb4:
+        page_size_lbl = st.selectbox(
+            "Per Page",
+            ["10 per page", "20 per page", "50 per page", "All"],
+            label_visibility="collapsed",
+            key=f"{key_prefix}_page_size",
+        )
 
-    filtered_om = om_df.copy()
+    om_df = load_om_notifications(sort_mode=sort_labels[sel_sort_lbl])
+
     if om_search.strip():
         q = om_search.strip()
-        filtered_om = filtered_om[
-            filtered_om["Subject"].str.contains(q, case=False, na=False)
-            | filtered_om["Date of Order Released"].str.contains(q, case=False, na=False)
-            | filtered_om["File Name"].str.contains(q, case=False, na=False)
+        om_df = om_df[
+            om_df["Subject"].str.contains(q, case=False, na=False)
+            | om_df["Date of Order Released"].str.contains(q, case=False, na=False)
+            | om_df["File Name"].str.contains(q, case=False, na=False)
+            | om_df["Document Type"].str.contains(q, case=False, na=False)
         ]
-    if om_cat_filter != "All Types":
-        filtered_om = filtered_om[filtered_om["Document Type"] == om_cat_filter]
 
-    if filtered_om.empty:
-        st.warning("No O.M. or Notification matches your search filter.")
+    if sel_cat_lbl != "Category: All Types":
+        om_df = om_df[om_df["Document Type"] == sel_cat_lbl]
+
+    if om_df.empty:
+        st.warning("No orders or notices match the selected search/filter criteria.")
         return
 
-    # Track active O.M. ID selected for the single-pane PDF reader
+    # Pagination
+    total_records = len(om_df)
+    if page_size_lbl == "All":
+        page_limit = total_records
+    else:
+        page_limit = int(page_size_lbl.split()[0])
+
+    total_pages = max(1, math.ceil(total_records / page_limit))
+    page_num_key = f"{key_prefix}_page_num"
+    cur_page = st.session_state.get(page_num_key, 1)
+    if cur_page > total_pages or cur_page < 1:
+        cur_page = 1
+        st.session_state[page_num_key] = 1
+
+    start_idx = (cur_page - 1) * page_limit
+    page_df = om_df.iloc[start_idx : start_idx + page_limit].reset_index(drop=True)
+
+    # Track active O.M. ID selected for the inline Single-Pane PDF Viewer
     active_sel_key = f"{key_prefix}_active_om_id"
-    valid_ids = [int(x) for x in filtered_om["ID"].tolist()]
+    valid_ids = [int(x) for x in page_df["ID"].tolist()]
     if st.session_state.get(active_sel_key) not in valid_ids:
         st.session_state[active_sel_key] = valid_ids[0]
 
-    # Single-Pane Split Layout: Left = Compact O.M. Register with small action buttons | Right = Live PDF Reader Pane
-    pane_left, pane_right = st.columns([1.35, 1.25], gap="medium")
+    # Split into Left (Clean Table-Card Register matching screenshot) and Right (Single-Pane PDF Reader)
+    reg_col, view_col = st.columns([1.45, 1.15], gap="medium")
 
-    with pane_left:
-        st.markdown("#### 📋 O.M. & Notifications Register")
-        with st.container(height=580, border=True):
-            for _, row in filtered_om.iterrows():
+    with reg_col:
+        # Soft rose/crimson header bar matching screenshot: TITLE | PUBLISHED / ORDER DATE | TYPE/SIZE | ACTION
+        st.markdown(
+            """
+            <div style="background-color:#F8E2E2;border-radius:8px;padding:10px 14px;margin-bottom:10px;
+                        display:grid;grid-template-columns:2.4fr 1.0fr 0.85fr 1.55fr;gap:8px;align-items:center;">
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;">TITLE</span>
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;">ORDER DATE</span>
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;">TYPE / SIZE</span>
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;text-align:center;">ACTION</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        with st.container(height=580, border=False):
+            for _, row in page_df.iterrows():
                 om_id = int(row["ID"])
                 order_dt = str(row["Date of Order Released"])
                 doc_type = str(row["Document Type"])
                 subj = str(row["Subject"])
                 fname = str(row["File Name"])
                 fpath = str(row["File Path"])
+                up_on = str(row["Uploaded On"])
+                size_lbl = str(row["_size_lbl"])
                 is_selected = (st.session_state.get(active_sel_key) == om_id)
 
-                border_clr = "#CE2029" if is_selected else "#D9C9A3"
-                bg_clr = "#FFFDF2" if is_selected else "#FFFFFF"
-                active_badge = '<span style="background:#FFCC00;color:#8B0000;padding:1px 6px;border-radius:3px;font-size:0.7rem;font-weight:800;margin-left:6px;">VIEWING</span>' if is_selected else ""
-
-                st.markdown(
-                    f"""
-                    <div style="background:{bg_clr};border:1.5px solid {border_clr};border-left:5px solid #CE2029;border-radius:6px;padding:7px 10px;margin-bottom:4px;">
-                        <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.75rem;">
-                            <span><strong style="color:#CE2029;">{doc_type}</strong>{active_badge}</span>
-                            <span style="color:#8B0000;font-weight:700;">📅 {order_dt}</span>
-                        </div>
-                        <div style="font-size:0.88rem;font-weight:700;color:#1F1F1F;margin:3px 0 2px 0;line-height:1.25;">{subj}</div>
-                        <div style="font-size:0.72rem;color:#666666;">📄 {fname}</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
+                card_border = "2px solid #CE2029" if is_selected else "1px solid #E6E0D6"
+                card_bg = "#FFFDF6" if is_selected else "#FFFFFF"
+                viewing_pill = (
+                    '<span style="background:#FFCC00;color:#8B0000;padding:1px 7px;border-radius:4px;font-size:0.68rem;font-weight:800;margin-left:6px;">ACTIVE</span>'
+                    if is_selected
+                    else ""
                 )
 
-                if os.path.exists(fpath):
-                    with open(fpath, "rb") as pf:
-                        pdf_data = pf.read()
+                # Card Row Info (Title + Order Date + PDF Type/Size)
+                c_title, c_date, c_size, c_act = st.columns([2.35, 0.95, 0.85, 1.55], vertical_alignment="center")
 
-                    om_wa_msg = "\n".join([
-                        f"*INDIA POST — {doc_type}*",
-                        f"*Date:* {order_dt}",
-                        f"*Subject:* {subj}",
-                        f"*File:* {fname}",
-                        "_IBC, O/o Director, Foreign Post, Chennai 600001_",
-                    ])
-                    om_wa_url = f"https://wa.me/?text={urllib.parse.quote(om_wa_msg)}"
+                with c_title:
+                    st.markdown(
+                        f"""
+                        <div style="background:{card_bg};border:{card_border};border-right:none;border-radius:8px 0 0 8px;padding:10px 12px;">
+                            <div style="display:flex;align-items:flex-start;gap:8px;">
+                                <span style="color:#A62626;font-size:1.15rem;line-height:1.2;">📄</span>
+                                <div>
+                                    <div style="font-weight:800;color:#1A1A1A;font-size:0.9rem;line-height:1.3;">
+                                        {subj}{viewing_pill}
+                                    </div>
+                                    <div style="color:#6B6B6B;font-size:0.74rem;margin-top:3px;">
+                                        🏷️ {doc_type} &nbsp;•&nbsp; Uploaded: {up_on}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
 
-                    btn_weights = [0.85, 1.05, 1.05, 0.95, 0.55] if allow_delete else [0.9, 1.1, 1.1, 1.0]
-                    b_cols = st.columns(btn_weights, gap="small")
-                    with b_cols[0]:
-                        if st.button(
-                            "👁️ View",
-                            key=f"{key_prefix}_sel_btn_{om_id}",
-                            use_container_width=True,
-                        ):
-                            st.session_state[active_sel_key] = om_id
-                            st.rerun()
-                    with b_cols[1]:
-                        st.download_button(
-                            label="📥 Download",
-                            data=pdf_data,
-                            file_name=fname,
-                            mime="application/pdf",
-                            key=f"{key_prefix}_dl_small_{om_id}",
-                            use_container_width=True,
-                        )
-                    with b_cols[2]:
-                        st.link_button(
-                            label="💬 WhatsApp",
-                            url=om_wa_url,
-                            use_container_width=True,
-                        )
-                    with b_cols[3]:
-                        _render_small_whatsapp_pdf_share_btn(
-                            pdf_bytes=pdf_data,
-                            filename=fname,
-                            title_text=f"{doc_type} - {subj} ({order_dt})",
-                            share_body_text=f"India Post {doc_type} ({order_dt}): {subj}",
-                            btn_id=f"{key_prefix}_sm_share_pdf_{om_id}",
-                        )
-                    if allow_delete:
-                        with b_cols[4]:
-                            if st.button("🗑️", key=f"{key_prefix}_del_sm_{om_id}", use_container_width=True, help="Delete O.M."):
-                                delete_om_notification(om_id)
+                with c_date:
+                    st.markdown(
+                        f"""
+                        <div style="background:{card_bg};border-top:{card_border};border-bottom:{card_border};padding:14px 4px;text-align:center;">
+                            <span style="color:#222222;font-weight:600;font-size:0.84rem;">{order_dt}</span>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                with c_size:
+                    st.markdown(
+                        f"""
+                        <div style="background:{card_bg};border-top:{card_border};border-bottom:{card_border};padding:13px 4px;text-align:center;">
+                            <span style="color:#A62626;font-weight:700;font-size:0.78rem;border:1px solid #D9B3B3;border-radius:4px;padding:2px 5px;background:#FFF8F8;">
+                                PDF {size_lbl}
+                            </span>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                with c_act:
+                    if os.path.exists(fpath):
+                        with open(fpath, "rb") as pf:
+                            pdf_data = pf.read()
+
+                        om_wa_msg = "\n".join([
+                            f"*INDIA POST — {doc_type}*",
+                            f"*Order Release Date:* {order_dt}",
+                            f"*Subject:* {subj}",
+                            f"*File:* {fname}",
+                            "_IBC, O/o Director, Foreign Post, Chennai 600001_",
+                        ])
+                        om_wa_url = f"https://wa.me/?text={urllib.parse.quote(om_wa_msg)}"
+
+                        a1, a2 = st.columns(2, gap="small")
+                        with a1:
+                            if st.button(
+                                "👁️ VIEW",
+                                key=f"{key_prefix}_view_btn_{om_id}",
+                                use_container_width=True,
+                            ):
+                                st.session_state[active_sel_key] = om_id
                                 st.rerun()
-                else:
-                    st.caption(f"⚠️ Missing file: `{fname}`")
+                        with a2:
+                            st.download_button(
+                                label="📥 PDF",
+                                data=pdf_data,
+                                file_name=fname,
+                                mime="application/pdf",
+                                key=f"{key_prefix}_dl_btn_{om_id}",
+                                use_container_width=True,
+                            )
 
-                st.markdown('<hr style="margin:6px 0;border:none;border-top:1px dashed #E5D8B0;"/>', unsafe_allow_html=True)
+                        w_cols = st.columns([1.0, 1.15, 0.55] if allow_delete else [1.0, 1.2], gap="small")
+                        with w_cols[0]:
+                            st.link_button(
+                                label="💬 WA",
+                                url=om_wa_url,
+                                use_container_width=True,
+                            )
+                        with w_cols[1]:
+                            _render_small_whatsapp_pdf_share_btn(
+                                pdf_bytes=pdf_data,
+                                filename=fname,
+                                title_text=f"{doc_type} - {subj} ({order_dt})",
+                                share_body_text=f"India Post {doc_type} ({order_dt}): {subj}",
+                                btn_id=f"{key_prefix}_share_pdf_btn_{om_id}",
+                            )
+                        if allow_delete:
+                            with w_cols[2]:
+                                if st.button("🗑️", key=f"{key_prefix}_del_btn_{om_id}", use_container_width=True, help="Delete"):
+                                    delete_om_notification(om_id)
+                                    st.rerun()
+                    else:
+                        st.caption("⚠️ File missing")
 
-    with pane_right:
-        sel_row = filtered_om[filtered_om["ID"] == st.session_state[active_sel_key]].iloc[0]
+                st.markdown('<div style="height:6px;"></div>', unsafe_allow_html=True)
+
+        if total_pages > 1:
+            p_prev, p_info, p_next = st.columns([1, 2, 1])
+            with p_prev:
+                if st.button("← Previous", disabled=(cur_page <= 1), key=f"{key_prefix}_prev_pg", use_container_width=True):
+                    st.session_state[page_num_key] = cur_page - 1
+                    st.rerun()
+            with p_info:
+                st.markdown(
+                    f"<div style='text-align:center;font-weight:700;color:#8B0000;padding-top:6px;'>Page {cur_page} of {total_pages} ({total_records} records)</div>",
+                    unsafe_allow_html=True,
+                )
+            with p_next:
+                if st.button("Next →", disabled=(cur_page >= total_pages), key=f"{key_prefix}_next_pg", use_container_width=True):
+                    st.session_state[page_num_key] = cur_page + 1
+                    st.rerun()
+
+    with view_col:
+        sel_row = page_df[page_df["ID"] == st.session_state[active_sel_key]].iloc[0]
         s_dt = str(sel_row["Date of Order Released"])
         s_type = str(sel_row["Document Type"])
         s_subj = str(sel_row["Subject"])
         s_fname = str(sel_row["File Name"])
         s_fpath = str(sel_row["File Path"])
+        s_up = str(sel_row["Uploaded On"])
 
-        st.markdown("#### 📖 Single-Pane PDF Viewer")
         st.markdown(
-            f'<div style="background:#FFFDF2;border:1.5px solid #FFCC00;border-left:5px solid #CE2029;padding:8px 12px;border-radius:6px;margin-bottom:8px;">'
-            f'<div style="font-size:0.78rem;color:#8B0000;font-weight:700;">{s_type} &nbsp;|&nbsp; 📅 Released: {s_dt}</div>'
-            f'<div style="font-size:0.92rem;font-weight:800;color:#1F1F1F;margin-top:2px;">{s_subj}</div>'
-            f'</div>',
+            f"""
+            <div style="background:#F8E2E2;border-radius:8px;padding:10px 14px;margin-bottom:8px;">
+                <span style="color:#8B1A1A;font-weight:800;font-size:0.78rem;letter-spacing:0.4px;">SINGLE-PANE PDF PREVIEW</span>
+            </div>
+            <div style="background:#FFFDF6;border:1.5px solid #FFCC00;border-left:5px solid #CE2029;padding:8px 12px;border-radius:6px;margin-bottom:8px;">
+                <div style="font-size:0.78rem;color:#8B0000;font-weight:700;">{s_type} &nbsp;|&nbsp; 📅 Order Date: {s_dt} &nbsp;|&nbsp; 🕒 Uploaded: {s_up}</div>
+                <div style="font-size:0.92rem;font-weight:800;color:#1F1F1F;margin-top:2px;">{s_subj}</div>
+            </div>
+            """,
             unsafe_allow_html=True,
         )
 
@@ -1002,17 +1161,19 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
                 active_pdf_bytes = pf_view.read()
             b64_active = base64.b64encode(active_pdf_bytes).decode("ascii")
             viewer_html = f"""
-            <iframe src="data:application/pdf;base64,{b64_active}" width="100%" height="500px" style="border:2px solid #CE2029;border-radius:6px;"></iframe>
+            <iframe src="data:application/pdf;base64,{b64_active}" width="100%" height="515px" style="border:2px solid #CE2029;border-radius:8px;"></iframe>
             """
-            components.html(viewer_html, height=512)
+            components.html(viewer_html, height=525)
         else:
             st.warning(f"PDF file `{s_fname}` could not be found on disk.")
 
 
-
 def render_latest_om_banner(key_prefix="calc_latest_om"):
-    """Displays a prominent India Post crimson-and-gold alert banner on the main calculator tab for the latest uploaded O.M., Circular, or Public Notice."""
-    om_df = load_om_notifications()
+    """
+    Displays a prominent India Post banner on the main calculator tab for the most recent O.M., Circular, or Public Notice
+    determined by Order Release Date (newest) and Upload Date/Time (newest).
+    """
+    om_df = load_om_notifications(sort_mode="order_and_upload_desc")
     if om_df.empty:
         return
 
@@ -1023,6 +1184,7 @@ def render_latest_om_banner(key_prefix="calc_latest_om"):
     subj = str(latest["Subject"])
     fname = str(latest["File Name"])
     fpath = str(latest["File Path"])
+    up_on = str(latest["Uploaded On"])
 
     b_col1, b_col2 = st.columns([4.2, 1.1])
     with b_col1:
@@ -1032,6 +1194,7 @@ def render_latest_om_banner(key_prefix="calc_latest_om"):
                 <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
                     <span style="background:#CE2029;color:#FFFFFF;padding:2px 8px;border-radius:4px;font-size:0.74rem;font-weight:800;letter-spacing:0.3px;">📢 LATEST {doc_type.upper()}</span>
                     <span style="color:#8B0000;font-weight:700;font-size:0.82rem;">📅 Order Date: {order_dt}</span>
+                    <span style="color:#5C4500;font-weight:600;font-size:0.78rem;">🕒 Uploaded: {up_on}</span>
                 </div>
                 <div style="font-size:0.94rem;font-weight:800;color:#1F1F1F;margin-top:4px;">
                     {subj} <span style="font-weight:600;color:#5C4500;font-size:0.8rem;">({fname})</span>

@@ -73,6 +73,29 @@ st.markdown(
         div[data-testid="stDialog"] div[role="dialog"] {
             max-width: 440px !important; border: 2px solid #CE2029 !important; border-top: 5px solid #FFCC00 !important; border-radius: 10px !important; padding: 14px 18px !important;
         }
+        /* Transparent icon-only buttons inside O.M. & Notifications rows */
+        .om-icon-actions button,
+        .om-icon-actions a {
+            background: transparent !important;
+            background-color: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+            padding: 2px 4px !important;
+            min-height: 28px !important;
+            height: 28px !important;
+            font-size: 1.15rem !important;
+            line-height: 1 !important;
+            color: #8B0000 !important;
+            transition: transform 0.15s ease !important;
+        }
+        .om-icon-actions button:hover,
+        .om-icon-actions a:hover {
+            background: transparent !important;
+            background-color: transparent !important;
+            border: none !important;
+            transform: scale(1.22) !important;
+            color: #CE2029 !important;
+        }
     </style>
     """,
     unsafe_allow_html=True,
@@ -836,20 +859,19 @@ def delete_om_notification(om_id):
 
 
 def _render_small_whatsapp_pdf_share_btn(pdf_bytes, filename, title_text, share_body_text, btn_id):
-    """Renders a compact WhatsApp PDF file share button matching the clean pill styling."""
+    """Renders a transparent icon-only WhatsApp PDF file share button with mouseover tooltip."""
     b64_pdf = base64.b64encode(pdf_bytes).decode("ascii")
     safe_fn = json.dumps(filename)
     safe_title = json.dumps(title_text)
     safe_text = json.dumps(share_body_text)
 
     html_snippet = f"""
-    <div style="font-family:sans-serif;margin:0;padding:0;">
-        <button id="{btn_id}" title="Share PDF via WhatsApp" style="
-            width:100%;padding:6px 10px;background-color:#128C7E;color:#FFFFFF;
-            border:1.5px solid #0E6F63;border-radius:6px;font-weight:700;font-size:12px;
-            cursor:pointer;white-space:nowrap;line-height:1.25;
-        ">
-            📤 Share PDF
+    <div style="font-family:sans-serif;margin:0;padding:0;display:flex;justify-content:center;align-items:center;height:28px;">
+        <button id="{btn_id}" title="Share PDF File via WhatsApp" style="
+            background:transparent;border:none;box-shadow:none;padding:2px 4px;
+            font-size:18px;line-height:1;cursor:pointer;transition:transform 0.15s ease;
+        " onmouseover="this.style.transform='scale(1.22)'" onmouseout="this.style.transform='scale(1)'">
+            📤
         </button>
     </div>
     <script>
@@ -882,7 +904,7 @@ def _render_small_whatsapp_pdf_share_btn(pdf_bytes, filename, title_text, share_
         }});
     </script>
     """
-    components.html(html_snippet, height=35)
+    components.html(html_snippet, height=30)
 
 
 @st.dialog("📄 View Order / Notification PDF", width="large")
@@ -1004,7 +1026,7 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
         st.markdown(
             """
             <div style="background-color:#F8E2E2;border-radius:8px;padding:10px 16px;margin-bottom:10px;
-                        display:grid;grid-template-columns:3.2fr 1.0fr 0.85fr 2.25fr;gap:8px;align-items:center;">
+                        display:grid;grid-template-columns:3.6fr 1.0fr 0.85fr 1.65fr;gap:8px;align-items:center;">
                 <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;">TITLE</span>
                 <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;text-align:center;">ORDER DATE</span>
                 <span style="color:#8B1A1A;font-weight:800;font-size:0.8rem;letter-spacing:0.4px;text-align:center;">TYPE / SIZE</span>
@@ -1024,7 +1046,7 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
             up_on = str(row["Uploaded On"])
             size_lbl = str(row["_size_lbl"])
 
-            c_title, c_date, c_size, c_act = st.columns([3.2, 1.0, 0.85, 2.25], vertical_alignment="center")
+            c_title, c_date, c_size, c_act = st.columns([3.6, 1.0, 0.85, 1.65], vertical_alignment="center")
 
             with c_title:
                 st.markdown(
@@ -1078,27 +1100,31 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
                     ])
                     om_wa_url = f"https://wa.me/?text={urllib.parse.quote(om_wa_msg)}"
 
-                    btn_cols = st.columns([0.95, 1.05, 0.95, 1.15, 0.55] if allow_delete else [0.95, 1.05, 0.95, 1.15], gap="small")
+                    st.markdown('<div class="om-icon-actions">', unsafe_allow_html=True)
+                    btn_cols = st.columns([1, 1, 1, 1, 1] if allow_delete else [1, 1, 1, 1], gap="small")
                     with btn_cols[0]:
                         if st.button(
-                            "👁️ VIEW",
+                            "👁️",
                             key=f"{key_prefix}_row_view_{om_id}",
+                            help="View PDF",
                             use_container_width=True,
                         ):
                             popup_view_om_pdf(doc_type, order_dt, up_on, subj, fname, fpath)
                     with btn_cols[1]:
                         st.download_button(
-                            label="📥 Download",
+                            label="📥",
                             data=pdf_data,
                             file_name=fname,
                             mime="application/pdf",
                             key=f"{key_prefix}_row_dl_{om_id}",
+                            help="Download PDF",
                             use_container_width=True,
                         )
                     with btn_cols[2]:
                         st.link_button(
-                            label="💬 WA",
+                            label="💬",
                             url=om_wa_url,
+                            help="Share Notice Summary on WhatsApp",
                             use_container_width=True,
                         )
                     with btn_cols[3]:
@@ -1111,9 +1137,10 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
                         )
                     if allow_delete:
                         with btn_cols[4]:
-                            if st.button("🗑️", key=f"{key_prefix}_row_del_{om_id}", use_container_width=True, help="Delete"):
+                            if st.button("🗑️", key=f"{key_prefix}_row_del_{om_id}", help="Delete Order / Notification", use_container_width=True):
                                 delete_om_notification(om_id)
                                 st.rerun()
+                    st.markdown("</div>", unsafe_allow_html=True)
                 else:
                     st.caption("⚠️ File missing")
 

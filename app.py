@@ -128,8 +128,10 @@ DEFAULT_LEG_MASTER = [
     {"Leg Type": "LEG 1", "Route Code": "MAA-DIRECT-FRA", "Airline Name": "Lufthansa", "Flight No.": "LH-759", "Origin Hub": "Chennai (MAA)", "Transit / Gateway Hub": "Frankfurt (FRA)", "Sector Label": "Lufthansa LH-759 (MAA → FRA)"},
     {"Leg Type": "LEG 1", "Route Code": "MAA-BOM-RAMP", "Airline Name": "Air India", "Flight No.": "AI-571", "Origin Hub": "Chennai (MAA)", "Transit / Gateway Hub": "Mumbai (BOM)", "Sector Label": "Air India AI-571 (MAA → BOM)"},
     {"Leg Type": "LEG 1", "Route Code": "MAA-DEL-RAMP", "Airline Name": "Air India", "Flight No.": "AI-539 / AI-430", "Origin Hub": "Chennai (MAA)", "Transit / Gateway Hub": "Delhi (DEL)", "Sector Label": "Air India AI-539 (MAA → DEL)"},
+    {"Leg Type": "LEG 1", "Route Code": "MAA-BLR-RAMP", "Airline Name": "IndiGo / Air India", "Flight No.": "6E / AI", "Origin Hub": "Chennai (MAA)", "Transit / Gateway Hub": "Bangalore (BLR)", "Sector Label": "Chennai–Bangalore Feeder (MAA → BLR)"},
     {"Leg Type": "LEG 2", "Route Code": "BOM-JFK-ONW", "Airline Name": "Air India", "Flight No.": "AI-119", "Origin Hub": "Mumbai (BOM)", "Transit / Gateway Hub": "New York (JFK)", "Sector Label": "Air India AI-119 (BOM → JFK)"},
     {"Leg Type": "LEG 2", "Route Code": "DEL-LHR-ONW", "Airline Name": "Air India", "Flight No.": "AI-161", "Origin Hub": "Delhi (DEL)", "Transit / Gateway Hub": "London (LHR)", "Sector Label": "Air India AI-161 (DEL → LHR)"},
+    {"Leg Type": "LEG 2", "Route Code": "BLR-INTL-ONW", "Airline Name": "Connecting Carrier", "Flight No.": "BLR-Onward", "Origin Hub": "Bangalore (BLR)", "Transit / Gateway Hub": "Onward Destination", "Sector Label": "Bangalore International Onward (BLR → Dest)"},
     {"Leg Type": "LEG 2", "Route Code": "DXB-EUROPE-ONW", "Airline Name": "Emirates", "Flight No.": "EK-Connecting", "Origin Hub": "Dubai (DXB)", "Transit / Gateway Hub": "Onward Destination", "Sector Label": "Emirates Onward (DXB → Dest)"},
     {"Leg Type": "LEG 2", "Route Code": "SIN-APAC-ONW", "Airline Name": "Singapore Airlines", "Flight No.": "SQ-Connecting", "Origin Hub": "Singapore (SIN)", "Transit / Gateway Hub": "Onward Destination", "Sector Label": "Singapore Airlines Onward (SIN → Dest)"},
     {"Leg Type": "LEG 2", "Route Code": "FRA-USA-ONW", "Airline Name": "Lufthansa", "Flight No.": "LH-400", "Origin Hub": "Frankfurt (FRA)", "Transit / Gateway Hub": "New York (JFK)", "Sector Label": "Lufthansa LH-400 (FRA → JFK)"},
@@ -139,6 +141,7 @@ DIRECT_MODE_OPTIONS = [
     "Direct from Chennai (MAA)",
     "Ramp Transfer via Mumbai (BOM)",
     "Ramp Transfer via Delhi (DEL)",
+    "Ramp Transfer via Bangalore (BLR)",
 ]
 
 
@@ -151,17 +154,24 @@ def derive_effective_routing_path(conn_type, direct_mode, transit_country, leg1_
             return "Ramp Transfer via Mumbai (BOM)"
         if "Delhi" in direct_mode or "DEL" in direct_mode:
             return "Ramp Transfer via Delhi (DEL)"
+        if "Bangalore" in direct_mode or "Bengaluru" in direct_mode or "BLR" in direct_mode:
+            return "Ramp Transfer via Bangalore (BLR)"
         return "Direct from Chennai (MAA)"
 
     combined = f"{transit_country} {leg1_str} {leg2_str}".upper()
     has_bom = any(tok in combined for tok in ["MUMBAI", "(BOM)", "BOM →", "→ BOM", "BOM-"])
     has_del = any(tok in combined for tok in ["DELHI", "(DEL)", "DEL →", "→ DEL", "DEL-"])
-    if has_bom and has_del:
-        return "Via Mumbai (BOM) & Delhi (DEL)"
+    has_blr = any(tok in combined for tok in ["BANGALORE", "BENGALURU", "(BLR)", "BLR →", "→ BLR", "BLR-"])
+
+    hubs = []
     if has_bom:
-        return "Via Mumbai (BOM)"
+        hubs.append("Mumbai (BOM)")
     if has_del:
-        return "Via Delhi (DEL)"
+        hubs.append("Delhi (DEL)")
+    if has_blr:
+        hubs.append("Bangalore (BLR)")
+    if hubs:
+        return "Via " + " & ".join(hubs)
     if transit_country and transit_country != "—":
         return f"Via {transit_country} (Foreign Hub)"
     return "Via Foreign Transit Hub (LEG 1 + LEG 2)"
@@ -549,7 +559,8 @@ def load_routing_data(country_list):
                 suspension_type AS "Suspension Type",
                 leg1_sector AS "LEG 1 Airline & Sector",
                 leg2_sector AS "LEG 2 Airline & Sector",
-                remarks AS "Remarks"
+                remarks AS "Remarks",
+                COALESCE(NULLIF(updated_at, ''), '—') AS "Last Updated"
             FROM routing_master
             ORDER BY destination ASC
             """,
@@ -626,11 +637,12 @@ def save_routing_data(df_routing):
 
 
 
-def build_routing_dashboard_whatsapp_message(kpis, summary_df, generated_ts):
+def build_routing_dashboard_whatsapp_message(kpis, summary_df, generated_ts, last_db_updated="—"):
     """Builds a WhatsApp-formatted message containing ONLY the Routing Summary Dashboard data."""
     lines = [
         "*INDIA POST — International Mail Routing Summary Dashboard*",
-        f"*Total Destinations:* {kpis['total']} | *Direct/Ramp:* {kpis['direct']} | *Transit:* {kpis['transit']} | *Suspended:* {kpis['suspended']}",
+        f"*Total:* {kpis['total']} | *Direct/Ramp:* {kpis['direct']} | *Transit:* {kpis['transit']} | *Suspended:* {kpis['suspended']}",
+        f"*Via Mumbai (BOM):* {kpis['via_bom']} | *Via Delhi (DEL):* {kpis['via_del']} | *Via Bangalore (BLR):* {kpis['via_blr']}",
         "----------------------------------------",
     ]
     for _, row in summary_df.iterrows():
@@ -639,17 +651,20 @@ def build_routing_dashboard_whatsapp_message(kpis, summary_df, generated_ts):
         lines.append(f"• *{cat}*: {cnt}")
     lines.extend([
         "----------------------------------------",
+        f"_Routing DB Last Updated: {last_db_updated}_",
         f"_Report Generated on: {generated_ts}_",
         "_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_",
     ])
     return "\n".join(lines)
 
 
-def build_routing_plan_whatsapp_message(kpis, full_routing_df, generated_ts):
+def build_routing_plan_whatsapp_message(kpis, full_routing_df, generated_ts, last_db_updated="—"):
     """Builds a WhatsApp-formatted message containing the Routing Plan / Schedule across configured destinations."""
     lines = [
         "*INDIA POST — Complete International Mail Routing Plan*",
-        f"*Total Destinations:* {kpis['total']} | *Direct/Ramp:* {kpis['direct']} | *Transit:* {kpis['transit']} | *Suspended:* {kpis['suspended']}",
+        f"*Total:* {kpis['total']} | *Direct/Ramp:* {kpis['direct']} | *Transit:* {kpis['transit']} | *Suspended:* {kpis['suspended']}",
+        f"*Via Mumbai (BOM):* {kpis['via_bom']} | *Via Delhi (DEL):* {kpis['via_del']} | *Via Bangalore (BLR):* {kpis['via_blr']}",
+        f"_Routing DB Last Updated: {last_db_updated}_",
         "----------------------------------------",
     ]
     for _, r in full_routing_df.iterrows():
@@ -800,20 +815,23 @@ def render_routing_print_and_share_controls(kpis, summary_df, full_routing_df, l
     digits = "".join(ch for ch in wa_mobile if ch.isdigit())
     wa_base = f"https://wa.me/91{digits}" if len(digits) == 10 else (f"https://wa.me/{digits}" if len(digits) > 10 else "https://wa.me/")
 
+    last_db_updated = get_latest_routing_db_timestamp(full_routing_df)
+
     # Prepare WhatsApp URLs for Option A (Dashboard Only) and Option B (Entire Routing Plan)
-    dash_wa_msg = build_routing_dashboard_whatsapp_message(kpis, summary_df, generated_ts)
+    dash_wa_msg = build_routing_dashboard_whatsapp_message(kpis, summary_df, generated_ts, last_db_updated=last_db_updated)
     dash_wa_url = f"{wa_base}?text={urllib.parse.quote(dash_wa_msg)}"
 
-    plan_wa_msg = build_routing_plan_whatsapp_message(kpis, full_routing_df, generated_ts)
+    plan_wa_msg = build_routing_plan_whatsapp_message(kpis, full_routing_df, generated_ts, last_db_updated=last_db_updated)
     plan_wa_url = f"{wa_base}?text={urllib.parse.quote(plan_wa_msg)}"
 
     # Build clean HTML tables for dedicated printing
     dash_table_html = (
-        f"<h2>Routing Summary Dashboard (Total: {kpis['total']} | Direct/Ramp: {kpis['direct']} | Transit: {kpis['transit']} | Suspended: {kpis['suspended']})</h2>"
+        f"<h2>Routing Summary Dashboard (Total: {kpis['total']} | Direct/Ramp: {kpis['direct']} | Transit: {kpis['transit']} | Suspended: {kpis['suspended']} | "
+        f"Via BOM: {kpis['via_bom']} | Via DEL: {kpis['via_del']} | Via BLR: {kpis['via_blr']})</h2>"
         + _df_to_clean_html_table(summary_df)
     )
     full_plan_table_html = (
-        f"<h2>Complete Destination-Wise Airline Routing Schedule ({len(full_routing_df)} Destinations)</h2>"
+        f"<h2>Complete Destination-Wise Airline Routing Schedule ({len(full_routing_df)} Destinations — Last DB Update: {last_db_updated})</h2>"
         + _df_to_clean_html_table(full_routing_df)
     )
 
@@ -831,7 +849,7 @@ def render_routing_print_and_share_controls(kpis, summary_df, full_routing_df, l
             render_dedicated_print_button(
                 button_label="🖨️ Print Dashboard Only",
                 report_title="International Mail Routing Summary Dashboard",
-                subtitle_line=f"Total Destinations: {kpis['total']} | Direct/Ramp: {kpis['direct']} | Transit: {kpis['transit']} | Suspended: {kpis['suspended']}",
+                subtitle_line=f"Total: {kpis['total']} | Direct/Ramp: {kpis['direct']} | Transit: {kpis['transit']} | Suspended: {kpis['suspended']} | Via BOM: {kpis['via_bom']} | Via DEL: {kpis['via_del']} | Via BLR: {kpis['via_blr']} | Last DB Update: {last_db_updated}",
                 tables_html_list=[dash_table_html],
                 generated_ts=generated_ts,
                 btn_id=f"{prefix}_print_dash_only_btn",
@@ -858,7 +876,7 @@ def render_routing_print_and_share_controls(kpis, summary_df, full_routing_df, l
             render_dedicated_print_button(
                 button_label="🖨️ Print Entire Routing Plan",
                 report_title="Complete International Mail Routing Schedule (All Destinations)",
-                subtitle_line=f"Origin Hub: Foreign Post Office, Chennai (MAA) | Total Destinations: {kpis['total']}",
+                subtitle_line=f"Origin Hub: Foreign Post Office, Chennai (MAA) | Total Destinations: {kpis['total']} | Last DB Update: {last_db_updated}",
                 tables_html_list=[dash_table_html, full_plan_table_html],
                 generated_ts=generated_ts,
                 btn_id=f"{prefix}_print_full_plan_btn",
@@ -883,10 +901,17 @@ def build_routing_summary_dashboard(routing_df):
     direct_maa_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Direct from Chennai (MAA)"])
     ramp_bom_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Mumbai (BOM)"])
     ramp_del_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Delhi (DEL)"])
+    ramp_blr_count = len(direct_df[direct_df["Direct / Ramp Option"] == "Ramp Transfer via Bangalore (BLR)"])
 
-    via_bom_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Mumbai \(BOM\)", na=False)])
-    via_del_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Delhi \(DEL\)", na=False)])
+    via_bom_transit_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Mumbai \(BOM\)", na=False)])
+    via_del_transit_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Delhi \(DEL\)", na=False)])
+    via_blr_transit_count = len(transit_df[transit_df["Routing Classification"].str.contains(r"Bangalore \(BLR\)", na=False)])
     via_foreign_count = len(transit_df[transit_df["Routing Classification"].str.contains("Foreign", na=False)])
+
+    # Combined gateway totals (Ramp Transfer + Multi-Leg Transit via BOM / DEL / BLR) for dashboard cards
+    total_via_bom = ramp_bom_count + via_bom_transit_count
+    total_via_del = ramp_del_count + via_del_transit_count
+    total_via_blr = ramp_blr_count + via_blr_transit_count
 
     closed_transit_count = len(transit_df[transit_df["Transit Type"] == "Closed Transit"])
     open_transit_count = len(transit_df[transit_df["Transit Type"] == "Open Transit"])
@@ -937,19 +962,29 @@ def build_routing_summary_dashboard(routing_df):
             "Operational Description": "Direct airline-to-airline ramp transfer at Delhi Gateway (DEL)",
         },
         {
+            "Routing Category / Pathway Classification": "Ramp Transfer via Bangalore (BLR)",
+            "Number of Destinations": ramp_blr_count,
+            "Operational Description": "Direct airline-to-airline ramp transfer at Bangalore Gateway (BLR)",
+        },
+        {
             "Routing Category / Pathway Classification": "Total Direct & Ramp Transfer Destinations",
             "Number of Destinations": len(direct_df),
-            "Operational Description": "Combined Direct from Chennai + Ramp Transfer via Mumbai / Delhi",
+            "Operational Description": "Combined Direct from Chennai + Ramp Transfer via Mumbai / Delhi / Bangalore",
         },
         {
             "Routing Category / Pathway Classification": "Transit via Other Country — Via Mumbai (BOM)",
-            "Number of Destinations": via_bom_count,
+            "Number of Destinations": via_bom_transit_count,
             "Operational Description": "Routed via Mumbai (BOM) hub based on LEG 1 / LEG 2 sector mapping",
         },
         {
             "Routing Category / Pathway Classification": "Transit via Other Country — Via Delhi (DEL)",
-            "Number of Destinations": via_del_count,
+            "Number of Destinations": via_del_transit_count,
             "Operational Description": "Routed via Delhi (DEL) hub based on LEG 1 / LEG 2 sector mapping",
+        },
+        {
+            "Routing Category / Pathway Classification": "Transit via Other Country — Via Bangalore (BLR)",
+            "Number of Destinations": via_blr_transit_count,
+            "Operational Description": "Routed via Bangalore (BLR) hub based on LEG 1 / LEG 2 sector mapping",
         },
         {
             "Routing Category / Pathway Classification": "Transit via Other Country — Via Foreign Transit Country (Closed / Open)",
@@ -994,6 +1029,9 @@ def build_routing_summary_dashboard(routing_df):
         "direct": len(direct_df),
         "transit": len(transit_df),
         "suspended": len(suspended_df),
+        "via_bom": total_via_bom,
+        "via_del": total_via_del,
+        "via_blr": total_via_blr,
     }
     return kpis, pd.DataFrame(summary_rows), tc_counts_df
 
@@ -1040,6 +1078,7 @@ def render_transit_country_report_section(routing_df, prefix):
         "LEG 1 Airline & Sector",
         "LEG 2 Airline & Sector",
         "Remarks",
+        "Last Updated",
     ]
     report_view_df = matched_dests_df[report_cols].copy()
     st.dataframe(report_view_df, use_container_width=True, hide_index=True)
@@ -1239,7 +1278,7 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
     ws_ref["F1"] = "Leg_Types"
 
     conn_opts = ["Direct", "Transit via Other Country", "Suspended"]
-    dir_opts = ["Direct from Chennai (MAA)", "Ramp Transfer via Mumbai (BOM)", "Ramp Transfer via Delhi (DEL)", "—"]
+    dir_opts = ["Direct from Chennai (MAA)", "Ramp Transfer via Mumbai (BOM)", "Ramp Transfer via Delhi (DEL)", "Ramp Transfer via Bangalore (BLR)", "—"]
     tr_opts = ["Closed Transit", "Open Transit", "—"]
     su_opts = ["Temporary Suspension", "No Service Available", "—"]
     c_opts = ["—"] + list(country_list)
@@ -1262,7 +1301,7 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
 
     # Apply Excel DataValidations to Routing_Configuration
     dv_conn = DataValidation(type="list", formula1="=Reference_Lists!$A$2:$A$4", allow_blank=False)
-    dv_dir = DataValidation(type="list", formula1="=Reference_Lists!$B$2:$B$5", allow_blank=True)
+    dv_dir = DataValidation(type="list", formula1="=Reference_Lists!$B$2:$B$6", allow_blank=True)
     dv_tr_cntry = DataValidation(type="list", formula1=f"=Reference_Lists!$E$2:$E${len(c_opts)+1}", allow_blank=True)
     dv_tr_type = DataValidation(type="list", formula1="=Reference_Lists!$C$2:$C$4", allow_blank=True)
     dv_susp = DataValidation(type="list", formula1="=Reference_Lists!$D$2:$D$4", allow_blank=True)
@@ -1371,6 +1410,8 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
                 dmode = "Ramp Transfer via Mumbai (BOM)"
             elif "Delhi" in raw_dmode or "DEL" in raw_dmode:
                 dmode = "Ramp Transfer via Delhi (DEL)"
+            elif "Bangalore" in raw_dmode or "Bengaluru" in raw_dmode or "BLR" in raw_dmode:
+                dmode = "Ramp Transfer via Bangalore (BLR)"
             else:
                 dmode = "Direct from Chennai (MAA)"
             updated_df.loc[m, "Direct / Ramp Option"] = dmode
@@ -1451,8 +1492,9 @@ def generate_routing_excel(summary_df, full_routing_df, leg_master_df, generated
     ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
     ws.row_dimensions[1].height = 26
 
+    last_db_ts = get_latest_routing_db_timestamp(full_routing_df)
     ws.merge_cells(f"A2:{end_col_letter}2")
-    ws["A2"] = f"Total Destinations Covered: {len(full_routing_df)} | Origin: Foreign Post Office, Chennai (MAA) | Report Generated on: {generated_ts}"
+    ws["A2"] = f"Total Destinations: {len(full_routing_df)} | Origin: Foreign Post Office, Chennai (MAA) | Routing DB Last Updated: {last_db_ts} | Report Generated on: {generated_ts}"
     ws["A2"].fill = gold_fill
     ws["A2"].font = maroon_font
     ws.row_dimensions[2].height = 20
@@ -1550,11 +1592,12 @@ def generate_routing_pdf(summary_df, full_routing_df, generated_ts):
     hdr_style = ParagraphStyle("RHdr", parent=styles["Normal"], fontSize=6.8, leading=8.8, textColor=colors.white, fontName="Helvetica-Bold")
     foot_style = ParagraphStyle("RFoot", parent=styles["Normal"], fontSize=8.2, textColor=colors.HexColor("#8B0000"), alignment=1, spaceBefore=10)
 
+    last_db_ts = get_latest_routing_db_timestamp(full_routing_df)
     story = [
         Paragraph("INDIA POST — International Mail Routing & Airline Connectivity (All Destinations)", title_style),
         Paragraph(
             f"<b>Total Destinations:</b> {len(full_routing_df)} &nbsp;|&nbsp; <b>Origin Hub:</b> Foreign Post Office, Chennai (MAA) &nbsp;|&nbsp; "
-            f"<b>Report Generated on:</b> {generated_ts}",
+            f"<b>Routing DB Last Updated:</b> {last_db_ts} &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}",
             sub_style,
         ),
         Paragraph("Routing Summary Dashboard (Direct Chennai, Ramp BOM/DEL, Via BOM/DEL, Transit Country & Suspended Breakdown)", sec_style),
@@ -1583,16 +1626,17 @@ def generate_routing_pdf(summary_df, full_routing_df, generated_ts):
     for row in full_routing_df.itertuples(index=False):
         dir_data.append([Paragraph(str(v) if str(v).strip() else "—", cell_style) for v in row])
     dir_widths = [
+        avail_w * 0.10,
+        avail_w * 0.09,
+        avail_w * 0.10,
+        avail_w * 0.10,
+        avail_w * 0.08,
+        avail_w * 0.07,
+        avail_w * 0.08,
         avail_w * 0.11,
         avail_w * 0.10,
-        avail_w * 0.11,
-        avail_w * 0.11,
-        avail_w * 0.09,
         avail_w * 0.08,
         avail_w * 0.09,
-        avail_w * 0.12,
-        avail_w * 0.11,
-        avail_w * 0.08,
     ]
     dir_tbl = Table(dir_data, colWidths=dir_widths, repeatRows=1)
     dir_tbl.setStyle(TableStyle([
@@ -2533,11 +2577,19 @@ if is_fpo:
 
         kpis, summary_df, tc_counts_df = build_routing_summary_dashboard(routing_df)
 
+        fpo_last_db_ts = get_latest_routing_db_timestamp(routing_df)
+        st.caption(f"🕒 **Routing Database Last Updated:** `{fpo_last_db_ts}`")
+
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Total Destinations", f"{kpis['total']}")
         m2.metric("Direct / Ramp Connectivity", f"{kpis['direct']}")
         m3.metric("Transit via Other Country", f"{kpis['transit']}")
         m4.metric("Suspended Routes", f"{kpis['suspended']}")
+
+        g1, g2, g3 = st.columns(3)
+        g1.metric("🛫 Via Mumbai (BOM)", f"{kpis['via_bom']}")
+        g2.metric("🛫 Via Delhi (DEL)", f"{kpis['via_del']}")
+        g3.metric("🛫 Via Bangalore (BLR)", f"{kpis['via_blr']}")
 
         st.markdown("#### 📊 Routing Summary Dashboard (Direct Chennai, Ramp BOM/DEL, Via BOM/DEL, Transit Countries & Suspended)")
         st.dataframe(summary_df, use_container_width=True, hide_index=True)
@@ -2594,9 +2646,11 @@ if is_fpo:
                     "Direct from Chennai (MAA)",
                     "Ramp Transfer via Mumbai (BOM)",
                     "Ramp Transfer via Delhi (DEL)",
+                    "Ramp Transfer via Bangalore (BLR)",
                     "All Direct & Ramp Transfer",
-                    "Via Mumbai (BOM) (LEG 1 + LEG 2)",
-                    "Via Delhi (DEL) (LEG 1 + LEG 2)",
+                    "Via Mumbai (BOM) (All)",
+                    "Via Delhi (DEL) (All)",
+                    "Via Bangalore (BLR) (All)",
                     "Via Foreign Transit Country",
                     "Transit — Closed Transit",
                     "Transit — Open Transit",
@@ -2629,12 +2683,16 @@ if is_fpo:
             filtered_routing = filtered_routing[filtered_routing["Direct / Ramp Option"] == "Ramp Transfer via Mumbai (BOM)"]
         elif r_filter == "Ramp Transfer via Delhi (DEL)":
             filtered_routing = filtered_routing[filtered_routing["Direct / Ramp Option"] == "Ramp Transfer via Delhi (DEL)"]
+        elif r_filter == "Ramp Transfer via Bangalore (BLR)":
+            filtered_routing = filtered_routing[filtered_routing["Direct / Ramp Option"] == "Ramp Transfer via Bangalore (BLR)"]
         elif r_filter == "All Direct & Ramp Transfer":
             filtered_routing = filtered_routing[filtered_routing["Connectivity Type"] == "Direct"]
-        elif r_filter == "Via Mumbai (BOM) (LEG 1 + LEG 2)":
+        elif r_filter == "Via Mumbai (BOM) (All)":
             filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Mumbai \(BOM\)", na=False)]
-        elif r_filter == "Via Delhi (DEL) (LEG 1 + LEG 2)":
+        elif r_filter == "Via Delhi (DEL) (All)":
             filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Delhi \(DEL\)", na=False)]
+        elif r_filter == "Via Bangalore (BLR) (All)":
+            filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains(r"Bangalore \(BLR\)", na=False)]
         elif r_filter == "Via Foreign Transit Country":
             filtered_routing = filtered_routing[filtered_routing["Routing Classification"].str.contains("Foreign", na=False)]
         elif r_filter == "Transit — Closed Transit":
@@ -3085,11 +3143,19 @@ if is_sup:
         st.markdown("### 📊 Live Routing Summary Dashboard & Directory (Supervisor View)")
         latest_routing_sup = load_routing_data(country_list)
         sup_kpis, sup_summary_df, sup_tc_counts_df = build_routing_summary_dashboard(latest_routing_sup)
+        sup_last_db_ts = get_latest_routing_db_timestamp(latest_routing_sup)
+        st.caption(f"🕒 **Routing Database Last Updated:** `{sup_last_db_ts}`")
+
         sk1, sk2, sk3, sk4 = st.columns(4)
         sk1.metric("Total Destinations", f"{sup_kpis['total']}")
         sk2.metric("Direct / Ramp Connectivity", f"{sup_kpis['direct']}")
         sk3.metric("Transit via Other Country", f"{sup_kpis['transit']}")
         sk4.metric("Suspended Routes", f"{sup_kpis['suspended']}")
+
+        sg1, sg2, sg3 = st.columns(3)
+        sg1.metric("🛫 Via Mumbai (BOM)", f"{sup_kpis['via_bom']}")
+        sg2.metric("🛫 Via Delhi (DEL)", f"{sup_kpis['via_del']}")
+        sg3.metric("🛫 Via Bangalore (BLR)", f"{sup_kpis['via_blr']}")
         st.dataframe(sup_summary_df, use_container_width=True, hide_index=True)
 
         if not sup_tc_counts_df.empty:

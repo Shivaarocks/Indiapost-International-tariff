@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import re
 import sqlite3
 import urllib.parse
 import openpyxl
@@ -82,6 +83,7 @@ IPGX_CONFIG_FILE = "ipgx_config.json"
 ROUTING_CONFIG_FILE = "routing_config.json"
 LEG_MASTER_FILE = "leg_master_config.json"
 ROUTING_DB_FILE = "portal_routing.db"
+OM_UPLOAD_DIR = "om_notifications_pdfs"
 
 
 def get_ist_timestamp():
@@ -222,6 +224,53 @@ def init_routing_db(country_list):
                 destination TEXT PRIMARY KEY,
                 created_at TEXT DEFAULT ''
             );
+
+            CREATE TABLE IF NOT EXISTS om_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_date TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                category TEXT DEFAULT 'Office Memorandum',
+                file_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                uploaded_by TEXT DEFAULT 'Supervisor',
+                uploaded_at TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_om_order_date ON om_notifications(order_date DESC);
+
+            CREATE TABLE IF NOT EXISTS airline_handover_logs (
+                handover_date TEXT PRIMARY KEY,
+                handover_iso_date TEXT DEFAULT '',
+                source_filename TEXT DEFAULT '',
+                total_bags INTEGER DEFAULT 0,
+                total_weight_kg REAL DEFAULT 0.0,
+                uploaded_by TEXT DEFAULT '',
+                uploaded_at TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS airline_handover_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                handover_date TEXT NOT NULL,
+                handover_iso_date TEXT DEFAULT '',
+                flight_route TEXT NOT NULL,
+                airline_name TEXT NOT NULL,
+                receptacle_id TEXT NOT NULL,
+                ibc_branch TEXT DEFAULT '',
+                mail_category TEXT DEFAULT '',
+                impc_code TEXT DEFAULT '',
+                mail_subclass TEXT DEFAULT '',
+                despatch_no TEXT DEFAULT '',
+                receptacle_no TEXT DEFAULT '',
+                weight_kg REAL DEFAULT 0.0,
+                country_iso TEXT DEFAULT '',
+                destination_name TEXT DEFAULT '',
+                configured_pathway TEXT DEFAULT '',
+                configured_leg1 TEXT DEFAULT '',
+                configured_leg2 TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_handover_date ON airline_handover_items(handover_date);
+            CREATE INDEX IF NOT EXISTS idx_handover_iso_date ON airline_handover_items(handover_iso_date);
+            CREATE INDEX IF NOT EXISTS idx_handover_airline ON airline_handover_items(airline_name);
+            CREATE INDEX IF NOT EXISTS idx_handover_dest ON airline_handover_items(destination_name);
             """
         )
 
@@ -229,6 +278,24 @@ def init_routing_db(country_list):
         conn.execute(
             "UPDATE routing_master SET connectivity_type = 'Transit via Other Country' WHERE connectivity_type LIKE 'Transit via Other Country (%'"
         )
+
+        # Safely migrate older airline_handover_logs / items tables to include handover_iso_date
+        for tbl_name in ("airline_handover_logs", "airline_handover_items"):
+            cols_existing = [r[1] for r in conn.execute(f"PRAGMA table_info({tbl_name})").fetchall()]
+            if "handover_iso_date" not in cols_existing:
+                conn.execute(f"ALTER TABLE {tbl_name} ADD COLUMN handover_iso_date TEXT DEFAULT ''")
+            rows_no_iso = conn.execute(
+                f"SELECT DISTINCT handover_date FROM {tbl_name} WHERE handover_iso_date IS NULL OR handover_iso_date = ''"
+            ).fetchall()
+            for (hd_str,) in rows_no_iso:
+                try:
+                    iso_val = datetime.strptime(str(hd_str).strip(), "%d-%b-%Y").strftime("%Y-%m-%d")
+                except Exception:
+                    iso_val = str(hd_str).strip()
+                conn.execute(
+                    f"UPDATE {tbl_name} SET handover_iso_date = ? WHERE handover_date = ?",
+                    (iso_val, hd_str),
+                )
 
         # 1. Seed / migrate leg_sector_master if empty
         leg_cnt = conn.execute("SELECT COUNT(*) FROM leg_sector_master").fetchone()[0]
@@ -635,6 +702,890 @@ def save_routing_data(df_routing):
     finally:
         conn.close()
 
+
+
+
+# =========================================================
+# O.M. & CIRCULAR NOTIFICATIONS REPOSITORY (PDF VIEW & DOWNLOAD)
+# =========================================================
+def save_om_notification_pdf(order_date_str, subject_str, category_str, uploaded_pdf_file, uploaded_by="Supervisor"):
+    """Stores an uploaded O.M. or Circular PDF file on disk and records its metadata in SQLite."""
+    os.makedirs(OM_UPLOAD_DIR, exist_ok=True)
+    ts_now = get_ist_timestamp()
+    safe_orig = re.sub(r"[^A-Za-z0-9._-]+", "_", uploaded_pdf_file.name)
+    stamp = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y%m%d_%H%M%S")
+    stored_name = f"{stamp}_{safe_orig}"
+    stored_path = os.path.join(OM_UPLOAD_DIR, stored_name)
+
+    with open(stored_path, "wb") as f_out:
+        f_out.write(uploaded_pdf_file.getvalue())
+
+    conn = get_routing_db_conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO om_notifications (order_date, subject, category, file_name, file_path, uploaded_by, uploaded_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(order_date_str).strip(),
+                str(subject_str).strip(),
+                str(category_str).strip() or "Office Memorandum",
+                uploaded_pdf_file.name,
+                stored_path,
+                uploaded_by,
+                ts_now,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def load_om_notifications():
+    """Returns all uploaded O.M. & Circular notifications ordered by newest first."""
+    conn = get_routing_db_conn()
+    try:
+        df = pd.read_sql_query(
+            """
+            SELECT
+                id AS "ID",
+                order_date AS "Date of Order Released",
+                category AS "Document Type",
+                subject AS "Subject",
+                file_name AS "File Name",
+                file_path AS "File Path",
+                uploaded_by AS "Uploaded By",
+                uploaded_at AS "Uploaded On"
+            FROM om_notifications
+            ORDER BY id DESC
+            """,
+            conn,
+        )
+        return df
+    finally:
+        conn.close()
+
+
+def delete_om_notification(om_id):
+    """Deletes an O.M. / Circular record and its stored PDF file."""
+    conn = get_routing_db_conn()
+    try:
+        row = conn.execute("SELECT file_path FROM om_notifications WHERE id = ?", (int(om_id),)).fetchone()
+        if row and row[0] and os.path.exists(row[0]):
+            try:
+                os.remove(row[0])
+            except Exception:
+                pass
+        conn.execute("DELETE FROM om_notifications WHERE id = ?", (int(om_id),))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
+    """Renders the dedicated 'O.M. and Notifications' card with Date of Order Released, Subject, inline PDF viewer, and Download button."""
+    st.markdown(
+        """
+        <div style="background:linear-gradient(135deg,#FFFDF2 0%,#FFF8E1 100%);border:2px solid #FFCC00;border-left:6px solid #CE2029;border-radius:10px;padding:14px 18px;margin-bottom:14px;">
+            <h3 style="margin:0 0 4px 0;color:#CE2029;border:none;padding:0;">📜 O.M. and Notifications</h3>
+            <p style="margin:0;color:#5C4500;font-size:0.88rem;font-weight:600;">
+                Official Office Memoranda, Departmental Circulars & Operational Notifications — View inline or Download PDF.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    om_df = load_om_notifications()
+    if om_df.empty:
+        st.info("No Office Memoranda (O.M.) or Circulars have been uploaded yet.")
+        return
+
+    f_col1, f_col2 = st.columns([2.2, 1.4])
+    with f_col1:
+        om_search = st.text_input(
+            "Search O.M. / Circular by Subject or Date",
+            placeholder="Type subject keyword or order date...",
+            key=f"{key_prefix}_search",
+        )
+    with f_col2:
+        cat_list = ["All Types"] + sorted(om_df["Document Type"].dropna().unique().tolist())
+        om_cat_filter = st.selectbox("Filter by Document Type", cat_list, key=f"{key_prefix}_cat_filter")
+
+    filtered_om = om_df.copy()
+    if om_search.strip():
+        q = om_search.strip()
+        filtered_om = filtered_om[
+            filtered_om["Subject"].str.contains(q, case=False, na=False)
+            | filtered_om["Date of Order Released"].str.contains(q, case=False, na=False)
+            | filtered_om["File Name"].str.contains(q, case=False, na=False)
+        ]
+    if om_cat_filter != "All Types":
+        filtered_om = filtered_om[filtered_om["Document Type"] == om_cat_filter]
+
+    # Summary Table Overview
+    summary_cols = ["Date of Order Released", "Document Type", "Subject", "File Name", "Uploaded On"]
+    st.dataframe(filtered_om[summary_cols], use_container_width=True, hide_index=True)
+
+    st.markdown("#### 📄 View & Download Individual O.M. / Circular PDFs")
+    for _, row in filtered_om.iterrows():
+        om_id = int(row["ID"])
+        order_dt = str(row["Date of Order Released"])
+        doc_type = str(row["Document Type"])
+        subj = str(row["Subject"])
+        fname = str(row["File Name"])
+        fpath = str(row["File Path"])
+        up_on = str(row["Uploaded On"])
+
+        st.markdown(
+            f"""
+            <div style="background:#FFFFFF;border:1.5px solid #FFCC00;border-left:5px solid #CE2029;border-radius:8px;padding:12px 16px;margin:8px 0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                    <span style="background:#CE2029;color:#FFFFFF;padding:2px 9px;border-radius:4px;font-size:0.78rem;font-weight:700;">{doc_type}</span>
+                    <span style="color:#8B0000;font-weight:700;font-size:0.85rem;">📅 Date of Order Released: {order_dt}</span>
+                </div>
+                <div style="font-size:1.0rem;font-weight:800;color:#1F1F1F;margin:6px 0 3px 0;">{subj}</div>
+                <div style="font-size:0.78rem;color:#666666;">File: {fname} &nbsp;|&nbsp; Uploaded: {up_on}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        if os.path.exists(fpath):
+            with open(fpath, "rb") as pf:
+                pdf_data = pf.read()
+
+            b_cols = st.columns([1.3, 1.3, 0.9] if allow_delete else [1.4, 1.4, 2.2])
+            with b_cols[0]:
+                st.download_button(
+                    label="📥 Download PDF",
+                    data=pdf_data,
+                    file_name=fname,
+                    mime="application/pdf",
+                    use_container_width=True,
+                    key=f"{key_prefix}_dl_om_{om_id}",
+                )
+            with b_cols[1]:
+                view_state_key = f"{key_prefix}_view_pdf_open_{om_id}"
+                is_open = st.session_state.get(view_state_key, False)
+                if st.button(
+                    "🔽 Hide PDF Preview" if is_open else "👁️ View PDF",
+                    use_container_width=True,
+                    key=f"{key_prefix}_toggle_om_{om_id}",
+                ):
+                    st.session_state[view_state_key] = not is_open
+                    st.rerun()
+            if allow_delete:
+                with b_cols[2]:
+                    if st.button("🗑️ Delete", use_container_width=True, key=f"{key_prefix}_del_om_{om_id}"):
+                        delete_om_notification(om_id)
+                        st.success(f"Removed '{subj}'.")
+                        st.rerun()
+
+            if st.session_state.get(f"{key_prefix}_view_pdf_open_{om_id}", False):
+                b64_pdf = base64.b64encode(pdf_data).decode("ascii")
+                pdf_viewer_html = f"""
+                <iframe src="data:application/pdf;base64,{b64_pdf}" width="100%" height="560px" style="border:2px solid #CE2029;border-radius:6px;"></iframe>
+                """
+                components.html(pdf_viewer_html, height=575)
+        else:
+            st.warning(f"PDF file `{fname}` is missing from server storage.")
+
+
+# =========================================================
+# DAILY AIRLINE BAG HANDOVER MONITORING (CLOSING SCAN PARSER)
+# =========================================================
+ISO2_TO_COUNTRY_CANONICAL = {
+    "AE": "United Arab Emirates", "AF": "Afghanistan", "AL": "Albania", "AM": "Armenia", "AO": "Angola",
+    "AR": "Argentina", "AT": "Austria", "AU": "Australia", "AZ": "Azerbaijan", "BA": "Bosnia and Herzegovina",
+    "BB": "Barbados", "BD": "Bangladesh", "BE": "Belgium", "BF": "Burkina Faso", "BG": "Bulgaria",
+    "BH": "Bahrain", "BI": "Burundi", "BJ": "Benin", "BN": "Brunei Darussalam", "BO": "Bolivia",
+    "BR": "Brazil", "BS": "Bahamas", "BT": "Bhutan", "BW": "Botswana", "BY": "Belarus",
+    "BZ": "Belize", "CA": "Canada", "CD": "Congo (Dem. Rep.)", "CH": "Switzerland", "CI": "Cote d'Ivoire",
+    "CL": "Chile", "CM": "Cameroon", "CN": "China", "CO": "Colombia", "CR": "Costa Rica",
+    "CU": "Cuba", "CV": "Cape Verde", "CY": "Cyprus", "CZ": "Czech Republic", "DE": "Germany",
+    "DJ": "Djibouti", "DK": "Denmark", "DM": "Dominica", "DO": "Dominican Republic", "DZ": "Algeria",
+    "EC": "Ecuador", "EE": "Estonia", "EG": "Egypt", "ER": "Eritrea", "ES": "Spain",
+    "ET": "Ethiopia", "FI": "Finland", "FJ": "Fiji", "FR": "France", "GA": "Gabon",
+    "GB": "United Kingdom", "GD": "Grenada", "GE": "Georgia", "GH": "Ghana", "GM": "Gambia",
+    "GN": "Guinea", "GR": "Greece", "GT": "Guatemala", "GY": "Guyana", "HK": "Hong Kong",
+    "HN": "Honduras", "HR": "Croatia", "HT": "Haiti", "HU": "Hungary", "ID": "Indonesia",
+    "IE": "Ireland", "IL": "Israel", "IN": "India", "IQ": "Iraq", "IR": "Iran",
+    "IS": "Iceland", "IT": "Italy", "JM": "Jamaica", "JO": "Jordan", "JP": "Japan",
+    "KE": "Kenya", "KG": "Kyrgyzstan", "KH": "Cambodia", "KR": "Korea (Rep.)", "KW": "Kuwait",
+    "KZ": "Kazakhstan", "LA": "Laos", "LB": "Lebanon", "LC": "Saint Lucia", "LI": "Liechtenstein",
+    "LK": "Sri Lanka", "LR": "Liberia", "LS": "Lesotho", "LT": "Lithuania", "LU": "Luxembourg",
+    "LV": "Latvia", "LY": "Libya", "MA": "Morocco", "MC": "Monaco", "MD": "Moldova",
+    "ME": "Montenegro", "MG": "Madagascar", "MK": "North Macedonia", "ML": "Mali", "MM": "Myanmar",
+    "MN": "Mongolia", "MO": "Macao", "MR": "Mauritania", "MT": "Malta", "MU": "Mauritius",
+    "MV": "Maldives", "MW": "Malawi", "MX": "Mexico", "MY": "Malaysia", "MZ": "Mozambique",
+    "NA": "Namibia", "NE": "Niger", "NG": "Nigeria", "NI": "Nicaragua", "NL": "Netherlands",
+    "NO": "Norway", "NP": "Nepal", "NZ": "New Zealand", "OM": "Oman", "PA": "Panama",
+    "PE": "Peru", "PG": "Papua New Guinea", "PH": "Philippines", "PK": "Pakistan", "PL": "Poland",
+    "PT": "Portugal", "PY": "Paraguay", "QA": "Qatar", "RO": "Romania", "RS": "Serbia",
+    "RU": "Russian Federation", "RW": "Rwanda", "SA": "Saudi Arabia", "SB": "Solomon Islands",
+    "SC": "Seychelles", "SD": "Sudan", "SE": "Sweden", "SG": "Singapore", "SI": "Slovenia",
+    "SK": "Slovakia", "SL": "Sierra Leone", "SN": "Senegal", "SO": "Somalia", "SR": "Suriname",
+    "SV": "El Salvador", "SY": "Syria", "SZ": "Eswatini", "TD": "Chad", "TG": "Togo",
+    "TH": "Thailand", "TJ": "Tajikistan", "TM": "Turkmenistan", "TN": "Tunisia", "TO": "Tonga",
+    "TR": "Turkey", "TT": "Trinidad and Tobago", "TW": "Taiwan", "TZ": "Tanzania", "UA": "Ukraine",
+    "UG": "Uganda", "US": "United States of America", "UY": "Uruguay", "UZ": "Uzbekistan",
+    "VC": "Saint Vincent and the Grenadines", "VE": "Venezuela", "VN": "Vietnam", "VU": "Vanuatu",
+    "WS": "Samoa", "YE": "Yemen", "ZA": "South Africa", "ZM": "Zambia", "ZW": "Zimbabwe",
+}
+
+AIRLINE_PREFIX_MAP = {
+    "LH": "Lufthansa (LH)",
+    "SQ": "Singapore Airlines (SQ)",
+    "EY": "Etihad Airways (EY)",
+    "EK": "Emirates (EK)",
+    "AI": "Air India (AI)",
+    "6E": "IndiGo (6E)",
+    "BA": "British Airways (BA)",
+    "QR": "Qatar Airways (QR)",
+    "FZ": "flydubai (FZ)",
+    "GF": "Gulf Air (GF)",
+    "WY": "Oman Air (WY)",
+    "UL": "SriLankan Airlines (UL)",
+    "MH": "Malaysia Airlines (MH)",
+    "TG": "Thai Airways (TG)",
+    "CX": "Cathay Pacific (CX)",
+    "JL": "Japan Airlines (JL)",
+    "NH": "All Nippon Airways (NH)",
+    "AF": "Air France (AF)",
+    "KL": "KLM Royal Dutch Airlines (KL)",
+    "TK": "Turkish Airlines (TK)",
+    "ET": "Ethiopian Airlines (ET)",
+    "SV": "Saudia (SV)",
+    "KU": "Kuwait Airways (KU)",
+}
+
+IBC_BRANCH_MAP = {
+    "B": "EMS Speed Post",
+    "C": "International Air Parcel",
+    "A": "FLM / Letter Mail",
+}
+
+
+def resolve_airline_from_flight_route(flight_route_str, configured_leg1="", configured_leg2=""):
+    """Maps a Closing Scan `Flight Route` code + configured Routing Plan LEG 1/LEG 2 into a standardized Airline name."""
+    fr = str(flight_route_str or "").strip()
+    fru = fr.upper()
+
+    # Check explicit airline codes in Flight Route (e.g., LH0759, SQ0529, EY0269, CMB (6E), 6E MUM, AI MUM, AI DEL, AI BLR)
+    if "(6E)" in fru or fru.startswith("6E ") or fru.startswith("6E-") or re.match(r"^6E\d+", fru):
+        return "IndiGo (6E)"
+    if fru.startswith("AI ") or fru.startswith("AI-") or re.match(r"^AI\d+", fru) or "VIA DEL" in fru or "VIA BOM" in fru or "VIA BLR" in fru:
+        return "Air India (AI)"
+
+    m_code = re.match(r"^([A-Z]{2})\d+", fru)
+    if m_code:
+        prefix = m_code.group(1)
+        if prefix in AIRLINE_PREFIX_MAP:
+            return AIRLINE_PREFIX_MAP[prefix]
+
+    # If Flight Route is a destination/gateway code (e.g. FR, DE, GB, CA, MCT), check configured LEG 1 / LEG 2 in Routing Plan
+    leg_combined = f"{configured_leg1} {configured_leg2}".strip()
+    if leg_combined and leg_combined not in ("—", "nan"):
+        for code, airline_label in AIRLINE_PREFIX_MAP.items():
+            short_name = airline_label.split(" (")[0].upper()
+            if short_name in leg_combined.upper() or re.search(rf"\b{code}[-\s]?\d+", leg_combined.upper()):
+                return airline_label
+
+    if fru in ("FR", "DE", "GB", "CA", "MCT"):
+        return f"Air India / Connecting ({fru} Ramp/Direct)"
+    return fr if fr else "Unassigned Carrier"
+
+
+def _match_iso_to_routing_row(iso2, routing_lookup_upper):
+    """Matches a 2-letter ISO country code to the closest destination entry in `routing_master`."""
+    iso_clean = str(iso2 or "").strip().upper()
+    canonical = ISO2_TO_COUNTRY_CANONICAL.get(iso_clean, "")
+    if canonical and canonical.upper() in routing_lookup_upper:
+        return canonical, routing_lookup_upper[canonical.upper()]
+    # Fallback partial match
+    if canonical:
+        for k_up, r_obj in routing_lookup_upper.items():
+            if canonical.upper() in k_up or k_up in canonical.upper():
+                return r_obj["Destination"], r_obj
+    return (canonical if canonical else iso_clean), None
+
+
+def extract_date_from_excel_or_filename(xl_file_obj, fallback_date_str):
+    """Attempts to detect the reporting date from the filename (e.g., '26 Nov 2026.xlsm') or 'DR' / 'Receipts & Desp' sheet."""
+    fname = getattr(xl_file_obj, "name", "") or ""
+    m = re.search(r"(\d{1,2}[\s._-]+[A-Za-z]{3,9}[\s._-]+\d{4})", fname)
+    if m:
+        raw_dt = re.sub(r"[\s._-]+", " ", m.group(1)).strip()
+        for fmt in ("%d %b %Y", "%d %B %Y"):
+            try:
+                return datetime.strptime(raw_dt, fmt).strftime("%d-%b-%Y")
+            except Exception:
+                pass
+    m2 = re.search(r"(\d{1,2}[.-]\d{1,2}[.-]\d{4})", fname)
+    if m2:
+        raw_dt2 = m2.group(1).replace(".", "-")
+        for fmt in ("%d-%m-%Y", "%m-%d-%Y"):
+            try:
+                return datetime.strptime(raw_dt2, fmt).strftime("%d-%b-%Y")
+            except Exception:
+                pass
+    return fallback_date_str
+
+
+def parse_closing_scan_excel(uploaded_excel_file, routing_df):
+    """
+    Parses the 'Closing Scan' sheet from the daily uploaded Excel (.xlsx / .xlsm),
+    decodes UPU S9 Receptacle IDs, maps Flight Routes & Destinations to configured Routing Plan airlines,
+    and returns a structured DataFrame of all closed receptacles.
+    """
+    xl = pd.ExcelFile(uploaded_excel_file)
+    target_sheet = None
+    for sname in xl.sheet_names:
+        if sname.strip().lower() == "closing scan":
+            target_sheet = sname
+            break
+    if target_sheet is None:
+        raise ValueError("The uploaded Excel workbook does not contain a 'Closing Scan' sheet.")
+
+    df_raw = pd.read_excel(xl, sheet_name=target_sheet)
+    # Identify Flight Route and Receptacle ID columns
+    col_map = {str(c).strip().lower(): c for c in df_raw.columns}
+    fr_col = col_map.get("flight route", df_raw.columns[0])
+    rec_col = col_map.get("receptacle id", df_raw.columns[1] if len(df_raw.columns) > 1 else df_raw.columns[0])
+
+    routing_lookup_upper = {
+        str(r["Destination"]).strip().upper(): r
+        for _, r in routing_df.iterrows()
+    }
+
+    parsed_rows = []
+    for _, row in df_raw.iterrows():
+        rec_id = str(row.get(rec_col, "") or "").strip()
+        # Valid UPU S9 receptacle ID is 29 chars (e.g., INMAACHRZAGCACN60102001100103)
+        if not rec_id or rec_id.lower() == "nan" or len(rec_id) < 25 or not rec_id[:2].isalpha():
+            continue
+
+        flight_route = str(row.get(fr_col, "") or "").strip()
+        if flight_route.lower() == "nan":
+            flight_route = ""
+
+        # Decode UPU S9 barcode fields directly (works even if Excel formulas weren't cached)
+        ibc_branch_code = rec_id[5:6].upper()
+        impc_code = rec_id[6:12].upper()
+        mail_subclass = rec_id[12:15].upper()
+        despatch_no = rec_id[16:20]
+        receptacle_no = rec_id[20:23]
+        raw_wt_digits = rec_id[-4:]
+        try:
+            weight_kg = round(int(raw_wt_digits) / 10.0, 2)
+        except Exception:
+            wt_val = row.get(col_map.get("in kgs.", ""), 0.0)
+            weight_kg = float(wt_val) if pd.notna(wt_val) else 0.0
+
+        country_iso = impc_code[:2]
+        dest_name, r_rec = _match_iso_to_routing_row(country_iso, routing_lookup_upper)
+
+        if r_rec is not None:
+            cfg_pathway = str(r_rec.get("Routing Classification", "—"))
+            cfg_leg1 = str(r_rec.get("LEG 1 Airline & Sector", "—"))
+            cfg_leg2 = str(r_rec.get("LEG 2 Airline & Sector", "—"))
+        else:
+            cfg_pathway, cfg_leg1, cfg_leg2 = "Not Configured in Routing Plan", "—", "—"
+
+        airline_name = resolve_airline_from_flight_route(flight_route, cfg_leg1, cfg_leg2)
+        mail_cat = IBC_BRANCH_MAP.get(ibc_branch_code, f"Other ({ibc_branch_code})")
+
+        parsed_rows.append({
+            "Flight Route": flight_route if flight_route else "Unspecified",
+            "Airline Name": airline_name,
+            "Receptacle ID": rec_id,
+            "IBC Branch": ibc_branch_code,
+            "Mail Category": mail_cat,
+            "IMPC Code": impc_code,
+            "Mail/Sub Class": mail_subclass,
+            "Despatch No.": despatch_no,
+            "Receptacle No.": receptacle_no,
+            "Weight (Kgs)": weight_kg,
+            "Country ISO": country_iso,
+            "Destination": dest_name,
+            "Configured Routing Plan": cfg_pathway,
+            "Configured LEG 1": cfg_leg1,
+            "Configured LEG 2": cfg_leg2,
+        })
+
+    if not parsed_rows:
+        raise ValueError("No valid 29-character UPU Receptacle IDs were found in the 'Closing Scan' sheet.")
+
+    return pd.DataFrame(parsed_rows)
+
+
+def _to_iso_date_str(handover_date_str):
+    try:
+        return datetime.strptime(str(handover_date_str).strip(), "%d-%b-%Y").strftime("%Y-%m-%d")
+    except Exception:
+        return str(handover_date_str).strip()
+
+
+def save_airline_handover_batch(handover_date_str, source_filename, parsed_df, uploaded_by="FPO User"):
+    """Persists a daily Closing Scan batch into SQLite (`airline_handover_logs` and `airline_handover_items`)."""
+    ts_now = get_ist_timestamp()
+    iso_dt = _to_iso_date_str(handover_date_str)
+    total_bags = int(len(parsed_df))
+    total_wt = round(float(parsed_df["Weight (Kgs)"].sum()), 2)
+
+    conn = get_routing_db_conn()
+    try:
+        conn.execute("DELETE FROM airline_handover_items WHERE handover_date = ?", (handover_date_str,))
+        conn.execute(
+            """
+            INSERT INTO airline_handover_logs (handover_date, handover_iso_date, source_filename, total_bags, total_weight_kg, uploaded_by, uploaded_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(handover_date) DO UPDATE SET
+                handover_iso_date=excluded.handover_iso_date,
+                source_filename=excluded.source_filename,
+                total_bags=excluded.total_bags,
+                total_weight_kg=excluded.total_weight_kg,
+                uploaded_by=excluded.uploaded_by,
+                uploaded_at=excluded.uploaded_at
+            """,
+            (handover_date_str, iso_dt, source_filename, total_bags, total_wt, uploaded_by, ts_now),
+        )
+        conn.executemany(
+            """
+            INSERT INTO airline_handover_items (
+                handover_date, handover_iso_date, flight_route, airline_name, receptacle_id, ibc_branch, mail_category,
+                impc_code, mail_subclass, despatch_no, receptacle_no, weight_kg,
+                country_iso, destination_name, configured_pathway, configured_leg1, configured_leg2
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    handover_date_str,
+                    iso_dt,
+                    str(r["Flight Route"]),
+                    str(r["Airline Name"]),
+                    str(r["Receptacle ID"]),
+                    str(r["IBC Branch"]),
+                    str(r["Mail Category"]),
+                    str(r["IMPC Code"]),
+                    str(r["Mail/Sub Class"]),
+                    str(r["Despatch No."]),
+                    str(r["Receptacle No."]),
+                    float(r["Weight (Kgs)"]),
+                    str(r["Country ISO"]),
+                    str(r["Destination"]),
+                    str(r["Configured Routing Plan"]),
+                    str(r["Configured LEG 1"]),
+                    str(r["Configured LEG 2"]),
+                )
+                for _, r in parsed_df.iterrows()
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def load_airline_handover_logs():
+    conn = get_routing_db_conn()
+    try:
+        return pd.read_sql_query(
+            """
+            SELECT
+                handover_date AS "Handover Date",
+                handover_iso_date AS "ISO Date",
+                source_filename AS "Excel File",
+                total_bags AS "Total Bags",
+                total_weight_kg AS "Total Weight (Kgs)",
+                uploaded_by AS "Uploaded By",
+                uploaded_at AS "Uploaded At"
+            FROM airline_handover_logs
+            ORDER BY handover_iso_date DESC, uploaded_at DESC
+            """,
+            conn,
+        )
+    finally:
+        conn.close()
+
+
+def load_airline_handover_items_by_range(start_iso=None, end_iso=None):
+    """Fetches stored Closing Scan bag records from SQLite filtered by ISO date range (inclusive)."""
+    conn = get_routing_db_conn()
+    try:
+        if start_iso and end_iso:
+            return pd.read_sql_query(
+                """
+                SELECT
+                    handover_date AS "Handover Date",
+                    handover_iso_date AS "ISO Date",
+                    airline_name AS "Airline Name",
+                    flight_route AS "Flight Route",
+                    destination_name AS "Destination",
+                    country_iso AS "ISO",
+                    mail_category AS "Mail Category",
+                    ibc_branch AS "Branch",
+                    mail_subclass AS "Sub-Class",
+                    despatch_no AS "Despatch No.",
+                    receptacle_no AS "Bag No.",
+                    receptacle_id AS "Receptacle ID",
+                    weight_kg AS "Weight (Kgs)",
+                    configured_pathway AS "Configured Routing Plan",
+                    configured_leg1 AS "Configured LEG 1",
+                    configured_leg2 AS "Configured LEG 2"
+                FROM airline_handover_items
+                WHERE handover_iso_date >= ? AND handover_iso_date <= ?
+                ORDER BY handover_iso_date ASC, id ASC
+                """,
+                conn,
+                params=(start_iso, end_iso),
+            )
+        return pd.read_sql_query(
+            """
+            SELECT
+                handover_date AS "Handover Date",
+                handover_iso_date AS "ISO Date",
+                airline_name AS "Airline Name",
+                flight_route AS "Flight Route",
+                destination_name AS "Destination",
+                country_iso AS "ISO",
+                mail_category AS "Mail Category",
+                ibc_branch AS "Branch",
+                mail_subclass AS "Sub-Class",
+                despatch_no AS "Despatch No.",
+                receptacle_no AS "Bag No.",
+                receptacle_id AS "Receptacle ID",
+                weight_kg AS "Weight (Kgs)",
+                configured_pathway AS "Configured Routing Plan",
+                configured_leg1 AS "Configured LEG 1",
+                configured_leg2 AS "Configured LEG 2"
+            FROM airline_handover_items
+            ORDER BY handover_iso_date ASC, id ASC
+            """,
+            conn,
+        )
+    finally:
+        conn.close()
+
+
+def delete_airline_handover_date(handover_date_str):
+    conn = get_routing_db_conn()
+    try:
+        conn.execute("DELETE FROM airline_handover_items WHERE handover_date = ?", (handover_date_str,))
+        conn.execute("DELETE FROM airline_handover_logs WHERE handover_date = ?", (handover_date_str,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def render_airline_handover_monitoring_dashboard(routing_df, current_role, key_prefix="handover"):
+    """
+    Renders the Daily Airline Bag Handover Monitoring Dashboard with Date Range selection:
+      - Daily Excel (.xlsx / .xlsm) uploader reading the 'Closing Scan' sheet
+      - Date Range selector (From Date -> To Date) + Destination filter
+      - Day-Wise & Destination-Wise Bag Breakup (`Date`, `Destination`, `No. of Bags`, `Weight (Kgs)`, category split)
+      - Consolidated Destination-Wise Summary & Airline-Wise Handover Summary across the selected Date Range
+      - Excel, CSV, Print & WhatsApp Share + SQLite DB Backup Download
+    """
+    st.markdown(
+        """
+        <div style="background:linear-gradient(135deg,#FFFDF2 0%,#FFF8E1 100%);border:2px solid #FFCC00;border-left:6px solid #CE2029;border-radius:10px;padding:14px 18px;margin-bottom:14px;">
+            <h3 style="margin:0 0 4px 0;color:#CE2029;border:none;padding:0;">✈️ Daily Airline Bag Handover Monitoring Dashboard</h3>
+            <p style="margin:0;color:#5C4500;font-size:0.88rem;font-weight:600;">
+                Upload daily despatch workbooks (<code>.xlsx</code> / <code>.xlsm</code>) to extract the <b>Closing Scan</b> sheet,
+                query any <b>Date Range</b> from the database, and view day-wise destination bag counts & weights in Kgs.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.expander("📤 Upload Daily Closing Scan Excel (.xlsx / .xlsm)", expanded=True):
+        up_c1, up_c2, up_c3 = st.columns([2.0, 1.3, 1.3])
+        with up_c1:
+            daily_xl_file = st.file_uploader(
+                "Attach Daily Despatch Excel File (must include 'Closing Scan' sheet)",
+                type=["xlsx", "xlsm"],
+                key=f"{key_prefix}_daily_xl_uploader",
+            )
+        default_dt = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+        if daily_xl_file is not None:
+            detected_str = extract_date_from_excel_or_filename(daily_xl_file, default_dt.strftime("%d-%b-%Y"))
+            try:
+                default_dt = datetime.strptime(detected_str, "%d-%b-%Y").date()
+            except Exception:
+                pass
+        with up_c2:
+            handover_dt_val = st.date_input(
+                "Handover / Despatch Date",
+                value=default_dt,
+                key=f"{key_prefix}_handover_date_input",
+            )
+        with up_c3:
+            st.write("")
+            st.write("")
+            process_btn = st.button(
+                "🚀 Import Closing Scan",
+                use_container_width=True,
+                key=f"{key_prefix}_import_closing_btn",
+            )
+
+        if process_btn:
+            if daily_xl_file is None:
+                st.error("Please select a daily Excel file (.xlsx or .xlsm) first.")
+            else:
+                try:
+                    parsed_df = parse_closing_scan_excel(daily_xl_file, routing_df)
+                    h_date_str = handover_dt_val.strftime("%d-%b-%Y")
+                    save_airline_handover_batch(
+                        handover_date_str=h_date_str,
+                        source_filename=daily_xl_file.name,
+                        parsed_df=parsed_df,
+                        uploaded_by=current_role,
+                    )
+                    st.success(
+                        f"Imported **{len(parsed_df)} bags** ({parsed_df['Weight (Kgs)'].sum():,.1f} Kgs) "
+                        f"for **{h_date_str}** from `{daily_xl_file.name}`!"
+                    )
+                    st.rerun()
+                except Exception as ex:
+                    st.error(f"Failed to parse Closing Scan sheet: {ex}")
+
+    logs_df = load_airline_handover_logs()
+    if logs_df.empty:
+        st.info("No daily Closing Scan records uploaded yet. Upload a daily Excel file above to view the Airline Handover Monitoring Dashboard.")
+        return
+
+    # Determine min and max stored dates for the Date Range Picker
+    valid_iso_dates = sorted([d for d in logs_df["ISO Date"].tolist() if str(d).strip()])
+    min_stored_date = datetime.strptime(valid_iso_dates[0], "%Y-%m-%d").date() if valid_iso_dates else default_dt
+    max_stored_date = datetime.strptime(valid_iso_dates[-1], "%Y-%m-%d").date() if valid_iso_dates else default_dt
+
+    st.markdown("#### 📅 Select Date Range & Destination Filter")
+    dr_col1, dr_col2, dr_col3 = st.columns([1.2, 1.2, 1.8])
+    with dr_col1:
+        from_date = st.date_input(
+            "From Date",
+            value=min_stored_date,
+            min_value=min_stored_date,
+            max_value=max_stored_date,
+            key=f"{key_prefix}_from_date",
+        )
+    with dr_col2:
+        to_date = st.date_input(
+            "To Date",
+            value=max_stored_date,
+            min_value=min_stored_date,
+            max_value=max_stored_date,
+            key=f"{key_prefix}_to_date",
+        )
+
+    if from_date > to_date:
+        st.error("'From Date' cannot be later than 'To Date'.")
+        return
+
+    start_iso = from_date.strftime("%Y-%m-%d")
+    end_iso = to_date.strftime("%Y-%m-%d")
+    range_label = (
+        from_date.strftime("%d-%b-%Y")
+        if from_date == to_date
+        else f"{from_date.strftime('%d-%b-%Y')} to {to_date.strftime('%d-%b-%Y')}"
+    )
+
+    items_df = load_airline_handover_items_by_range(start_iso=start_iso, end_iso=end_iso)
+    if items_df.empty:
+        st.warning(f"No Closing Scan records found between **{from_date.strftime('%d-%b-%Y')}** and **{to_date.strftime('%d-%b-%Y')}**.")
+        return
+
+    with dr_col3:
+        avail_dests = ["All Destinations"] + sorted(items_df["Destination"].dropna().unique().tolist())
+        sel_dest_filter = st.selectbox(
+            "Filter by Destination (Optional)",
+            avail_dests,
+            key=f"{key_prefix}_dest_filter",
+        )
+
+    if sel_dest_filter != "All Destinations":
+        items_df = items_df[items_df["Destination"] == sel_dest_filter].reset_index(drop=True)
+
+    # Top KPI Metrics for Selected Date Range
+    tot_bags = len(items_df)
+    tot_wt_kg = round(float(items_df["Weight (Kgs)"].sum()), 2)
+    ems_bags = len(items_df[items_df["Branch"] == "B"])
+    parcel_bags = len(items_df[items_df["Branch"] == "C"])
+    flm_bags = len(items_df[items_df["Branch"] == "A"])
+    unique_dests = items_df["Destination"].nunique()
+    days_covered = items_df["Handover Date"].nunique()
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Total Bags Handed Over", f"{tot_bags}")
+    k2.metric("Total Weight (Kgs)", f"{tot_wt_kg:,.1f} kg")
+    k3.metric("EMS / Parcel / FLM", f"{ems_bags} / {parcel_bags} / {flm_bags}")
+    k4.metric("Destinations Covered", f"{unique_dests}")
+    k5.metric("Despatch Days in Range", f"{days_covered}")
+
+    # 1. Day-Wise & Destination-Wise Breakup (Date, Destination, No. of Bags, Weight in Kgs)
+    st.markdown(f"#### 📆 Day-Wise & Destination-Wise Bag Breakup ({range_label})")
+    day_dest_rows = []
+    for (iso_d, h_date, dest, iso_c, cfg_plan), grp in items_df.groupby(
+        ["ISO Date", "Handover Date", "Destination", "ISO", "Configured Routing Plan"]
+    ):
+        airlines_used = ", ".join(sorted(grp["Airline Name"].unique().tolist()))
+        routes_used = ", ".join(sorted(grp["Flight Route"].unique().tolist()))
+        day_dest_rows.append({
+            "ISO_Sort": iso_d,
+            "Date": h_date,
+            "Destination": dest,
+            "ISO": iso_c,
+            "Airline / Carrier": airlines_used,
+            "Flight Route": routes_used,
+            "Configured Routing Plan": cfg_plan,
+            "EMS Bags": len(grp[grp["Branch"] == "B"]),
+            "Parcel Bags": len(grp[grp["Branch"] == "C"]),
+            "FLM Bags": len(grp[grp["Branch"] == "A"]),
+            "No. of Bags": len(grp),
+            "Weight (Kgs)": round(float(grp["Weight (Kgs)"].sum()), 2),
+        })
+    day_wise_dest_df = (
+        pd.DataFrame(day_dest_rows)
+        .sort_values(by=["ISO_Sort", "Destination"], ascending=[True, True])
+        .drop(columns=["ISO_Sort"])
+        .reset_index(drop=True)
+    )
+    st.dataframe(day_wise_dest_df, use_container_width=True, hide_index=True)
+
+    # 2. Consolidated Destination-Wise Summary across the Date Range
+    st.markdown(f"#### 🌍 Consolidated Destination-Wise Summary ({range_label})")
+    dest_tot_rows = []
+    for (dest, iso_c, cfg_plan), grp in items_df.groupby(["Destination", "ISO", "Configured Routing Plan"]):
+        dest_tot_rows.append({
+            "Destination": dest,
+            "ISO": iso_c,
+            "Configured Routing Plan": cfg_plan,
+            "Active Days": grp["Handover Date"].nunique(),
+            "EMS Bags": len(grp[grp["Branch"] == "B"]),
+            "Parcel Bags": len(grp[grp["Branch"] == "C"]),
+            "FLM Bags": len(grp[grp["Branch"] == "A"]),
+            "Total No. of Bags": len(grp),
+            "Total Weight (Kgs)": round(float(grp["Weight (Kgs)"].sum()), 2),
+        })
+    dest_summary_df = (
+        pd.DataFrame(dest_tot_rows)
+        .sort_values(by=["Total No. of Bags", "Total Weight (Kgs)"], ascending=[False, False])
+        .reset_index(drop=True)
+    )
+    st.dataframe(dest_summary_df, use_container_width=True, hide_index=True)
+
+    # 3. Airline-Wise Handover Summary across the Date Range
+    st.markdown(f"#### 🛫 Airline-Wise Bag Handover Summary ({range_label})")
+    airline_rows = []
+    for airline, grp in items_df.groupby("Airline Name"):
+        routes_str = ", ".join(sorted(grp["Flight Route"].unique().tolist()))
+        dests_cnt = grp["Destination"].nunique()
+        b_ems = len(grp[grp["Branch"] == "B"])
+        b_par = len(grp[grp["Branch"] == "C"])
+        b_flm = len(grp[grp["Branch"] == "A"])
+        airline_rows.append({
+            "Airline / Carrier": airline,
+            "Flight Route Codes": routes_str,
+            "Destinations": dests_cnt,
+            "EMS Bags": b_ems,
+            "Parcel Bags": b_par,
+            "FLM Bags": b_flm,
+            "Total No. of Bags": len(grp),
+            "Total Weight (Kgs)": round(float(grp["Weight (Kgs)"].sum()), 2),
+        })
+    airline_summary_df = pd.DataFrame(airline_rows).sort_values(by=["Total No. of Bags", "Total Weight (Kgs)"], ascending=False).reset_index(drop=True)
+    st.dataframe(airline_summary_df, use_container_width=True, hide_index=True)
+
+    # 4. Export, Print & WhatsApp Share for Date Range Report
+    ts_ho = get_ist_timestamp()
+    safe_dt_lbl = f"{start_iso}_to_{end_iso}"
+    ho_xlsx_buf = io.BytesIO()
+    with pd.ExcelWriter(ho_xlsx_buf, engine="openpyxl") as writer:
+        day_wise_dest_df.to_excel(writer, index=False, sheet_name="Day_Wise_Destination_Breakup")
+        dest_summary_df.to_excel(writer, index=False, sheet_name="Destination_Summary")
+        airline_summary_df.to_excel(writer, index=False, sheet_name="Airline_Summary")
+        items_df.drop(columns=["ISO Date"]).to_excel(writer, index=False, sheet_name="All_Scanned_Bags")
+    ho_xlsx_buf.seek(0)
+
+    ho_wa_lines = [
+        f"*INDIA POST — Airline & Destination Bag Handover Report ({range_label})*",
+        f"*Total Bags:* {tot_bags} | *Total Weight:* {tot_wt_kg:,.1f} Kgs",
+        f"*EMS:* {ems_bags} | *Parcel:* {parcel_bags} | *FLM:* {flm_bags}",
+        "----------------------------------------",
+    ]
+    for _, ar in airline_summary_df.iterrows():
+        ho_wa_lines.append(
+            f"• *{ar['Airline / Carrier']}*: *{ar['Total No. of Bags']} bags* ({ar['Total Weight (Kgs)']} Kgs)"
+        )
+    ho_wa_lines.extend([
+        "----------------------------------------",
+        f"_Generated on: {ts_ho}_",
+        "_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_",
+    ])
+    ho_wa_url = f"https://wa.me/?text={urllib.parse.quote(chr(10).join(ho_wa_lines))}"
+
+    ex1, ex2, ex3 = st.columns([1.5, 1.5, 1.5])
+    with ex1:
+        st.download_button(
+            label="📥 Download Date-Range Report (Excel)",
+            data=ho_xlsx_buf.getvalue(),
+            file_name=f"India_Post_Bag_Handover_{safe_dt_lbl}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key=f"{key_prefix}_dl_ho_xlsx_{safe_dt_lbl}",
+        )
+    with ex2:
+        st.link_button(
+            label="💬 Share Summary on WhatsApp",
+            url=ho_wa_url,
+            use_container_width=True,
+        )
+    with ex3:
+        ho_html_1 = f"<h2>Day-Wise & Destination-Wise Bag Breakup ({range_label})</h2>" + _df_to_clean_html_table(day_wise_dest_df)
+        ho_html_2 = f"<h2>Airline-Wise Bag Handover Summary ({range_label})</h2>" + _df_to_clean_html_table(airline_summary_df)
+        render_dedicated_print_button(
+            button_label="🖨️ Print Date-Range Report",
+            report_title=f"Destination & Airline Bag Handover Report ({range_label})",
+            subtitle_line=f"Total Bags: {tot_bags} | Total Weight: {tot_wt_kg:,.1f} Kgs | EMS: {ems_bags} | Parcel: {parcel_bags} | FLM: {flm_bags}",
+            tables_html_list=[ho_html_1, ho_html_2],
+            generated_ts=ts_ho,
+            btn_id=f"{key_prefix}_print_ho_{safe_dt_lbl}",
+            bg_color="#CE2029",
+        )
+
+    with st.expander("🗄️ Database History, Backup & Individual Receptacles"):
+        st.markdown("**Stored Daily Closing Scan Batches in Database (`portal_routing.db`):**")
+        st.dataframe(logs_df.drop(columns=["ISO Date"]), use_container_width=True, hide_index=True)
+
+        db_c1, db_c2 = st.columns([1.6, 2.0])
+        with db_c1:
+            if os.path.exists(ROUTING_DB_FILE):
+                with open(ROUTING_DB_FILE, "rb") as dbf:
+                    st.download_button(
+                        label="💾 Download Full SQLite Database Backup (.db)",
+                        data=dbf.read(),
+                        file_name=f"portal_routing_backup_{datetime.now().strftime('%Y%m%d')}.db",
+                        mime="application/octet-stream",
+                        use_container_width=True,
+                        key=f"{key_prefix}_dl_db_backup",
+                    )
+        with db_c2:
+            del_date_sel = st.selectbox(
+                "Select a Stored Date to Delete (if re-uploading)",
+                logs_df["Handover Date"].tolist(),
+                key=f"{key_prefix}_del_date_sel",
+            )
+            if st.button("🗑️ Delete Selected Date Batch", key=f"{key_prefix}_del_batch_btn"):
+                delete_airline_handover_date(del_date_sel)
+                st.success(f"Deleted Closing Scan log for {del_date_sel}.")
+                st.rerun()
+
+        st.markdown("**Individual Scanned Receptacles in Selected Range:**")
+        st.dataframe(items_df.drop(columns=["ISO Date"]), use_container_width=True, hide_index=True)
 
 
 def get_latest_routing_db_timestamp(routing_df):
@@ -2363,13 +3314,24 @@ with br:
         st.rerun()
 
 if is_cust:
-    tab_calc = st.tabs(["🧮 Postage Calculator & Rate Comparison"])[0]
+    tab_calc, tab_om_cust = st.tabs(["🧮 Postage Calculator & Rate Comparison", "📜 O.M. and Notifications"])
 elif is_pa:
-    tab_calc, tab_pa = st.tabs(["🧮 Counter Postage & Status", "📋 Active Delay Watchlist"])
+    tab_calc, tab_pa, tab_om_pa = st.tabs(["🧮 Counter Postage & Status", "📋 Active Delay Watchlist", "📜 O.M. and Notifications"])
 elif is_fpo:
-    tab_calc, tab_fpo, tab_fpo_routing = st.tabs(["🧮 Postage & Service Status", "🛃 FPO Delay Watchlist Manager", "✈️ Routing"])
+    tab_calc, tab_fpo, tab_fpo_routing, tab_fpo_handover, tab_om_fpo = st.tabs([
+        "🧮 Postage & Service Status",
+        "🛃 FPO Delay Watchlist Manager",
+        "✈️ Routing",
+        "📊 Airline Handover Dashboard",
+        "📜 O.M. and Notifications",
+    ])
 else:
-    tab_calc, tab_admin = st.tabs(["🧮 Postage & Service Status", "🔐 Supervisor Admin Panel"])
+    tab_calc, tab_admin, tab_sup_handover, tab_om_sup = st.tabs([
+        "🧮 Postage & Service Status",
+        "🔐 Supervisor Admin Panel",
+        "📊 Airline Handover Dashboard",
+        "📜 O.M. and Notifications",
+    ])
 
 with tab_calc:
     fuel_pct = get_ipgx_fuel()
@@ -2564,6 +3526,13 @@ if is_pa:
             st.dataframe(act_only[["Country / Destination ▼", "Affected Product / Category ▼", "Delay Status ▼", "Reason / Operational Remarks", "Est. Delay (Days)"]], use_container_width=True, hide_index=True)
         render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="pa_tab")
 
+    with tab_om_pa:
+        render_om_notifications_card(allow_delete=False, key_prefix="pa_om")
+
+if is_cust:
+    with tab_om_cust:
+        render_om_notifications_card(allow_delete=False, key_prefix="cust_om")
+
 if is_fpo:
     with tab_fpo:
         st.subheader("FPO Operations — Delay in Delivery Watchlist")
@@ -2729,6 +3698,12 @@ if is_fpo:
 
         with st.expander("🛫 View LEG 1 & LEG 2 Airline Sector Master Data"):
             st.dataframe(leg_master_df, use_container_width=True, hide_index=True)
+
+    with tab_fpo_handover:
+        render_airline_handover_monitoring_dashboard(routing_df, current_role="FPO User", key_prefix="fpo_ho")
+
+    with tab_om_fpo:
+        render_om_notifications_card(allow_delete=False, key_prefix="fpo_om")
 
 
 if is_sup:
@@ -3271,6 +4246,49 @@ if is_sup:
         with open(EXCEL_FILE, "rb") as fx:
             st.download_button("📥 Download Updated Master Excel (.xlsx)", data=fx, file_name=EXCEL_FILE, mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
+        st.divider()
+        st.markdown("### 6. Upload Latest O.M. & Circular Notifications (PDF)")
+        st.caption("Upload Office Memoranda (O.M.) and Circulars in PDF format. All uploaded PDFs appear immediately in the 'O.M. and Notifications' card for FPO Users and staff to view and download.")
+        with st.form("sup_upload_om_form", clear_on_submit=True):
+            om1, om2, om3 = st.columns([1.2, 1.4, 2.4])
+            om_order_date = om1.date_input(
+                "Date of Order Released *",
+                value=datetime.now(timezone(timedelta(hours=5, minutes=30))).date(),
+            )
+            om_doc_type = om2.selectbox(
+                "Document Category",
+                ["Office Memorandum (O.M.)", "Circular", "Tariff / Service Notification", "Operational Instruction"],
+            )
+            om_subject = om3.text_input(
+                "Subject of O.M. / Circular *",
+                placeholder="e.g., Revision of International Air Mail Routing / IPGX Fuel Surcharge Order",
+            )
+            om_pdf_file = st.file_uploader("Upload O.M. / Circular PDF File *", type=["pdf"])
+            if st.form_submit_button("📤 Publish O.M. / Circular PDF"):
+                if not str(om_subject or "").strip():
+                    st.error("Please enter the Subject of the O.M. / Circular.")
+                elif om_pdf_file is None:
+                    st.error("Please attach a PDF file to upload.")
+                else:
+                    formatted_om_dt = om_order_date.strftime("%d-%b-%Y")
+                    save_om_notification_pdf(
+                        order_date_str=formatted_om_dt,
+                        subject_str=om_subject,
+                        category_str=om_doc_type,
+                        uploaded_pdf_file=om_pdf_file,
+                        uploaded_by="Supervisor",
+                    )
+                    st.session_state["sup_routing_confirm_msg"] = (
+                        f"Published O.M. / Circular PDF: **{om_subject.strip()}** (Order Date: **{formatted_om_dt}**)."
+                    )
+                    st.rerun()
+
         render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="sup_admin_tab")
+
+    with tab_sup_handover:
+        render_airline_handover_monitoring_dashboard(latest_routing_sup, current_role="Supervisor", key_prefix="sup_ho")
+
+    with tab_om_sup:
+        render_om_notifications_card(allow_delete=True, key_prefix="sup_om")
 
 render_footer()

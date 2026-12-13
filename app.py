@@ -856,7 +856,17 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
             with open(fpath, "rb") as pf:
                 pdf_data = pf.read()
 
-            b_cols = st.columns([1.3, 1.3, 0.9] if allow_delete else [1.4, 1.4, 2.2])
+            om_wa_msg = "\n".join([
+                f"*INDIA POST — {doc_type}*",
+                f"*Date of Order Released:* {order_dt}",
+                f"*Subject:* {subj}",
+                f"*Document File:* {fname}",
+                "----------------------------------------",
+                "_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_",
+            ])
+            om_wa_url = f"https://wa.me/?text={urllib.parse.quote(om_wa_msg)}"
+
+            b_cols = st.columns([1.15, 1.15, 1.25, 1.35, 0.85] if allow_delete else [1.25, 1.25, 1.35, 1.45])
             with b_cols[0]:
                 st.download_button(
                     label="📥 Download PDF",
@@ -870,14 +880,29 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
                 view_state_key = f"{key_prefix}_view_pdf_open_{om_id}"
                 is_open = st.session_state.get(view_state_key, False)
                 if st.button(
-                    "🔽 Hide PDF Preview" if is_open else "👁️ View PDF",
+                    "🔽 Hide PDF" if is_open else "👁️ View PDF",
                     use_container_width=True,
                     key=f"{key_prefix}_toggle_om_{om_id}",
                 ):
                     st.session_state[view_state_key] = not is_open
                     st.rerun()
+            with b_cols[2]:
+                st.link_button(
+                    label="💬 Share (WhatsApp)",
+                    url=om_wa_url,
+                    use_container_width=True,
+                )
+            with b_cols[3]:
+                render_whatsapp_pdf_share_button(
+                    pdf_bytes=pdf_data,
+                    filename=fname,
+                    title_text=f"{doc_type} - {subj} ({order_dt})",
+                    share_body_text=f"India Post {doc_type} ({order_dt}): {subj}",
+                    btn_id=f"{key_prefix}_share_pdf_om_{om_id}",
+                    button_label="📤 Share PDF File",
+                )
             if allow_delete:
-                with b_cols[2]:
+                with b_cols[4]:
                     if st.button("🗑️ Delete", use_container_width=True, key=f"{key_prefix}_del_om_{om_id}"):
                         delete_om_notification(om_id)
                         st.success(f"Removed '{subj}'.")
@@ -1363,8 +1388,8 @@ def render_airline_handover_monitoring_dashboard(routing_df, current_role, key_p
     min_stored_date = datetime.strptime(valid_iso_dates[0], "%Y-%m-%d").date() if valid_iso_dates else default_dt
     max_stored_date = datetime.strptime(valid_iso_dates[-1], "%Y-%m-%d").date() if valid_iso_dates else default_dt
 
-    st.markdown("#### 📅 Select Date Range & Destination Filter")
-    dr_col1, dr_col2, dr_col3 = st.columns([1.2, 1.2, 1.8])
+    st.markdown("#### 📅 Select Date Range, Airline & Destination Filters")
+    dr_col1, dr_col2, dr_col3, dr_col4 = st.columns([1.1, 1.1, 1.5, 1.5])
     with dr_col1:
         from_date = st.date_input(
             "From Date",
@@ -1400,15 +1425,32 @@ def render_airline_handover_monitoring_dashboard(routing_df, current_role, key_p
         return
 
     with dr_col3:
+        avail_airlines = ["All Airlines"] + sorted(items_df["Airline Name"].dropna().unique().tolist())
+        sel_airline_filter = st.selectbox(
+            "Filter by Airline / Carrier",
+            avail_airlines,
+            key=f"{key_prefix}_airline_filter",
+        )
+
+    if sel_airline_filter != "All Airlines":
+        items_df = items_df[items_df["Airline Name"] == sel_airline_filter].reset_index(drop=True)
+        range_label = f"{range_label} | Airline: {sel_airline_filter}"
+
+    with dr_col4:
         avail_dests = ["All Destinations"] + sorted(items_df["Destination"].dropna().unique().tolist())
         sel_dest_filter = st.selectbox(
-            "Filter by Destination (Optional)",
+            "Filter by Destination",
             avail_dests,
             key=f"{key_prefix}_dest_filter",
         )
 
     if sel_dest_filter != "All Destinations":
         items_df = items_df[items_df["Destination"] == sel_dest_filter].reset_index(drop=True)
+        range_label = f"{range_label} | Dest: {sel_dest_filter}"
+
+    if items_df.empty:
+        st.warning("No Closing Scan records match the selected Airline and Destination filters.")
+        return
 
     # Top KPI Metrics for Selected Date Range
     tot_bags = len(items_df)
@@ -3087,27 +3129,28 @@ def build_whatsapp_quote_message(country_name, weight_gms, tariff_df, generated_
     return "\n".join(lines)
 
 
-def render_whatsapp_pdf_share_button(pdf_bytes, filename, title_text, share_body_text):
+def render_whatsapp_pdf_share_button(pdf_bytes, filename, title_text, share_body_text, btn_id="sharePdfBtn", button_label="📤 Share PDF File (Mobile / Edge)"):
     """Renders an HTML/JS button using Web Share Level 2 API (navigator.share) to share the actual PDF file via WhatsApp/OS share sheet (Option 2)."""
     b64_pdf = base64.b64encode(pdf_bytes).decode("ascii")
     safe_fn = json.dumps(filename)
     safe_title = json.dumps(title_text)
     safe_text = json.dumps(share_body_text)
+    status_id = f"{btn_id}_status"
 
     html_snippet = f"""
     <div style="font-family: sans-serif; margin-top: 2px;">
-        <button id="sharePdfBtn" style="
+        <button id="{btn_id}" style="
             width: 100%; padding: 9px 14px; background-color: #128C7E; color: #FFFFFF;
-            border: 2px solid #FFCC00; border-radius: 6px; font-weight: 700; font-size: 14px;
+            border: 2px solid #FFCC00; border-radius: 6px; font-weight: 700; font-size: 13.5px;
             cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
         ">
-            📤 Share PDF File (Mobile / Edge)
+            {button_label}
         </button>
-        <div id="shareStatus" style="font-size: 11.5px; color: #5C4500; margin-top: 4px; text-align: center;"></div>
+        <div id="{status_id}" style="font-size: 11px; color: #5C4500; margin-top: 3px; text-align: center;"></div>
     </div>
     <script>
-        document.getElementById("sharePdfBtn").addEventListener("click", async () => {{
-            const statusEl = document.getElementById("shareStatus");
+        document.getElementById("{btn_id}").addEventListener("click", async () => {{
+            const statusEl = document.getElementById("{status_id}");
             try {{
                 const byteChars = atob("{b64_pdf}");
                 const byteNumbers = new Array(byteChars.length);
@@ -4248,7 +4291,7 @@ if is_sup:
 
         st.divider()
         st.markdown("### 6. Upload Latest O.M. & Circular Notifications (PDF)")
-        st.caption("Upload Office Memoranda (O.M.) and Circulars in PDF format. All uploaded PDFs appear immediately in the 'O.M. and Notifications' card for FPO Users and staff to view and download.")
+        st.caption("Upload Office Memoranda (O.M.), Circulars, and Public Notices in PDF format. All uploaded PDFs appear immediately in the 'O.M. and Notifications' card for FPO Users and staff to view and download.")
         with st.form("sup_upload_om_form", clear_on_submit=True):
             om1, om2, om3 = st.columns([1.2, 1.4, 2.4])
             om_order_date = om1.date_input(
@@ -4257,7 +4300,7 @@ if is_sup:
             )
             om_doc_type = om2.selectbox(
                 "Document Category",
-                ["Office Memorandum (O.M.)", "Circular", "Tariff / Service Notification", "Operational Instruction"],
+                ["Office Memorandum (O.M.)", "Circular", "Public Notice", "Tariff / Service Notification", "Operational Instruction"],
             )
             om_subject = om3.text_input(
                 "Subject of O.M. / Circular *",

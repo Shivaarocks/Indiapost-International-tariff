@@ -3419,22 +3419,16 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
         )
         selected_type = st.selectbox("Select User Type", ["Marketing Executive", "Booking Counter PA", "FPO User", "Supervisor"])
         if selected_type == "Marketing Executive":
-            st.info("Marketing Executive tariff lookup mode — enter your Name & Designation for WhatsApp tariff sharing.")
+            st.info("Marketing Executive tariff lookup mode — enter your Name for WhatsApp tariff sharing (Designation: Marketing Executive).")
             me_name_inp = st.text_input(
                 "Marketing Executive Name",
                 value=st.session_state.get("me_name", ""),
                 placeholder="e.g., R. Karthik",
                 key="login_me_name",
             )
-            me_desg_inp = st.text_input(
-                "Designation",
-                value=st.session_state.get("me_designation", ""),
-                placeholder="e.g., Marketing Executive, IBC Chennai",
-                key="login_me_desg",
-            )
             if st.button("Enter Marketing Executive Portal →", use_container_width=True):
                 st.session_state.me_name = me_name_inp.strip()
-                st.session_state.me_designation = me_desg_inp.strip()
+                st.session_state.me_designation = "Marketing Executive"
                 st.session_state.authenticated_role = "Marketing Executive"
                 st.session_state.last_alerted_country = None
                 st.rerun()
@@ -3518,6 +3512,132 @@ def calc_ipgx(country_name, weight_gms, fuel_pct):
         f"₹ {fuel_with_gst:,.2f} ({fuel_pct:.1f}% Fuel ₹{fuel_raw:,.2f} + 18% GST)",
         f"₹ {total:,.2f}",
     )
+
+
+
+def _compute_postage_rows_for_weight(country_name, wg_val, services_list, act_delays_df, fuel_pct_val, is_customer_view=False):
+    """Computes postage rows for a given weight in grams (`wg_val`)."""
+    out_rows = []
+    for s in services_list:
+        active = str(s["avail"]).strip() == "Yes"
+        mkg = s["max_kg"]
+        cdel = not act_delays_df[act_delays_df["Affected Product / Category ▼"].isin(["All Categories", s["name"]])].empty
+        if not active:
+            st_t, dl_t, wt_t, pg_t = "Not Available / Suspended", "—", "Service Inactive", "Service Unavailable"
+        elif mkg == 0:
+            st_t, dl_t, wt_t, pg_t = "Available", ("⚠️ Delay in Delivery" if cdel else "On Time Delivery"), "No Tariff Defined", "No Tariff Defined"
+        elif wg_val > int(mkg * 1000):
+            st_t, dl_t, wt_t, pg_t = "Available", ("⚠️ Delay in Delivery" if cdel else "On Time Delivery"), f"Exceeds Max ({int(mkg)} Kg)", "Exceeds Max Weight"
+        else:
+            st_t, dl_t, wt_t = "Available", ("⚠️ Delay in Delivery" if cdel else "On Time Delivery"), "Within Limit"
+            slabs = max(1, math.ceil(wg_val / s["slab_g"]))
+            pg_t = f"₹ {round(s['base'] + (slabs - 1) * s['addl'], 2):,.2f}"
+
+        if is_customer_view:
+            pg_c = f"{pg_t} (Inclusive of 18% GST)" if pg_t.startswith("₹") else pg_t
+            out_rows.append({
+                "Weight Slab": f"{wg_val} g",
+                "Product / Service Category": s["name"],
+                "Final Postage": pg_c,
+            })
+        else:
+            out_rows.append({
+                "Weight Slab": f"{wg_val} g",
+                "Product / Service Category": s["name"],
+                "Master Service Status": st_t,
+                "Delivery Performance": dl_t,
+                "Weight Check": wt_t,
+                "Final Postage (Incl. 18% GST)": pg_t,
+                "Fuel Surcharge % (IPGX Only)": "—",
+                "Base / Slab (Incl. GST)": f"₹ {s['base']:,.2f}" if mkg > 0 else "—",
+                "Addl. Slab / Fuel (Incl. GST)": f"₹ {s['addl']:,.2f}" if mkg > 0 else "—",
+                "Max Weight": f"{mkg:g} Kg" if mkg > 0 else "—",
+            })
+
+    icov_s, istat_s, iwt_s, ibase_s, ifuel_s, ifinal_s = calc_ipgx(country_name, wg_val, fuel_pct_val)
+    idel_s = not act_delays_df[act_delays_df["Affected Product / Category ▼"].isin(["All Categories", "India Post Global Express (IPGX)"])].empty
+    if is_customer_view:
+        pg_ic = f"{ifinal_s} (Inclusive of 18% GST | Fuel Surcharge: {fuel_pct_val:.1f}%)" if icov_s else ifinal_s
+        out_rows.append({
+            "Weight Slab": f"{wg_val} g",
+            "Product / Service Category": "India Post Global Express (IPGX)",
+            "Final Postage": pg_ic,
+        })
+    else:
+        out_rows.append({
+            "Weight Slab": f"{wg_val} g",
+            "Product / Service Category": "India Post Global Express (IPGX)",
+            "Master Service Status": istat_s,
+            "Delivery Performance": "—" if not icov_s else ("⚠️ Delay in Delivery" if idel_s else "On Time Delivery"),
+            "Weight Check": iwt_s,
+            "Final Postage (Incl. 18% GST)": ifinal_s,
+            "Fuel Surcharge % (IPGX Only)": f"{fuel_pct_val:.1f}%" if icov_s else "—",
+            "Base / Slab (Incl. GST)": ibase_s,
+            "Addl. Slab / Fuel (Incl. GST)": ifuel_s,
+            "Max Weight": "300 Kg" if icov_s else "—",
+        })
+    return out_rows
+
+
+def _get_extra_slabs_for_weight(base_wt_g):
+    """Returns 3 additional weight slabs in grams (e.g., for 1000g -> [2000, 3000, 5000])."""
+    candidates = [base_wt_g * 2, base_wt_g * 3, base_wt_g * 5]
+    out = []
+    for c in candidates:
+        c_int = int(min(300000, max(base_wt_g + 500, c)))
+        if c_int not in out:
+            out.append(c_int)
+    return out[:3]
+
+
+def build_all_destinations_whatsapp_message(all_dest_list, tariff_master_df, df_avail_in, df_delay_in, wt_gms, fuel_pct_val, is_customer_view=False, shared_by_name="", shared_by_desg="", gen_ts=""):
+    """Builds a WhatsApp-formatted message sharing postage for ALL destinations at `wt_gms`."""
+    av_lookup = {str(r["Country / Destination"]).strip(): r for _, r in df_avail_in.iterrows()}
+    tm_lookup = {str(r["Destination"]).strip(): r for _, r in tariff_master_df.iterrows()}
+
+    lines = [
+        "*INDIA POST — All Destinations International Tariff Quote*",
+        f"*Weight:* {wt_gms} g ({wt_gms / 1000:.3f} kg) | *Total Destinations:* {len(all_dest_list)}",
+        "----------------------------------------",
+    ]
+    for d_name in all_dest_list:
+        tr_row = tm_lookup.get(d_name)
+        ar_row = av_lookup.get(d_name)
+        if tr_row is None:
+            continue
+        svcs_d = [
+            {"name": "EMS Doc", "avail": tr_row["EMS_Doc_Avail"], "base": tr_row["EMS_Doc_First"], "addl": tr_row["EMS_Doc_Add"], "max_kg": tr_row["EMS_Doc_MaxKg"], "slab_g": 250},
+            {"name": "EMS Mer", "avail": tr_row["EMS_Mer_Avail"], "base": tr_row["EMS_Mer_First"], "addl": tr_row["EMS_Mer_Add"], "max_kg": tr_row["EMS_Mer_MaxKg"], "slab_g": 250},
+            {"name": "Parcel", "avail": tr_row["AP_Avail"], "base": tr_row["AP_First"], "addl": tr_row["AP_Add"], "max_kg": tr_row["AP_MaxKg"], "slab_g": 250},
+            {"name": "ITPS", "avail": tr_row["ITPS_Avail"], "base": tr_row["ITPS_First"], "addl": tr_row["ITPS_Add"], "max_kg": tr_row["ITPS_MaxKg"], "slab_g": 50},
+            {"name": "Reg. Letter", "avail": tr_row["RegLetter_Avail"], "base": tr_row["RegLetter_First"], "addl": tr_row["RegLetter_Add"], "max_kg": tr_row["RegLetter_MaxKg"], "slab_g": int(tr_row["RegLetter_SlabG"] or 20)},
+        ]
+        parts = []
+        for s in svcs_d:
+            mkg = float(s["max_kg"] or 0)
+            if str(s["avail"]).strip() == "Yes" and mkg > 0 and wt_gms <= int(mkg * 1000):
+                slabs = max(1, math.ceil(wt_gms / s["slab_g"]))
+                amt = round(float(s["base"]) + (slabs - 1) * float(s["addl"]), 2)
+                parts.append(f"{s['name']}: ₹{amt:,.2f}")
+        icov_d, _, _, _, _, ifinal_d = calc_ipgx(d_name, wt_gms, fuel_pct_val)
+        if icov_d and ifinal_d.startswith("₹"):
+            parts.append(f"IPGX: {ifinal_d} (Fuel {fuel_pct_val:.1f}%)")
+        summary_str = " | ".join(parts) if parts else "No service within slab/availability"
+        lines.append(f"• *{d_name}*: {summary_str}")
+
+    lines.append("----------------------------------------")
+    lines.append("_All tariffs are inclusive of 18% GST._")
+    sender_bits = []
+    if str(shared_by_name or "").strip():
+        sender_bits.append(f"*Shared By:* {str(shared_by_name).strip()}")
+    if str(shared_by_desg or "").strip():
+        sender_bits.append(f"*Designation:* {str(shared_by_desg).strip()}")
+    if sender_bits:
+        lines.append(" | ".join(sender_bits))
+    if gen_ts:
+        lines.append(f"_Generated on: {gen_ts}_")
+    lines.append("_International Business Centre, O/o The Director, Foreign Post, Chennai 600001_")
+    return "\n".join(lines)
 
 
 def build_comparison(country_name, services, fuel_pct):
@@ -4240,7 +4360,13 @@ with tab_calc:
     st.subheader("Calculated Postage & Service Status")
     full_df = pd.DataFrame(results)
     me_name_cur = st.session_state.get("me_name", "").strip() if is_cust else ""
-    me_desg_cur = st.session_state.get("me_designation", "").strip() if is_cust else ""
+    me_desg_cur = "Marketing Executive" if is_cust else ""
+
+    extra_slabs_g = _get_extra_slabs_for_weight(int(wt_gms))
+    extra_rows_all = []
+    for ex_wg in extra_slabs_g:
+        extra_rows_all.extend(_compute_postage_rows_for_weight(sel_country, ex_wg, services, act_delays, fuel_pct, is_customer_view=bool(is_cust)))
+    extra_slabs_df = pd.DataFrame(extra_rows_all)
 
     if is_cust:
         cust_rows = []
@@ -4257,12 +4383,18 @@ with tab_calc:
             })
         export_tariff_df = pd.DataFrame(cust_rows)
         st.dataframe(export_tariff_df, use_container_width=True, hide_index=True)
-        export_comp_df = None
+
+        st.markdown(f"#### ➕ Additional Weight Slabs for {sel_country} ({', '.join(f'{x} g' for x in extra_slabs_g)})")
+        st.dataframe(extra_slabs_df, use_container_width=True, hide_index=True)
+
+        export_comp_df = extra_slabs_df
         st.caption(f"Marketing Executive View • All postage rates are inclusive of 18% GST • IPGX Fuel Surcharge: {fuel_pct:.1f}%.")
     else:
         export_tariff_df = full_df
         export_comp_df = None
         st.dataframe(full_df, use_container_width=True, hide_index=True)
+        st.markdown(f"#### ➕ Additional Weight Slabs for {sel_country} ({', '.join(f'{x} g' for x in extra_slabs_g)})")
+        st.dataframe(extra_slabs_df, use_container_width=True, hide_index=True)
         st.caption(f"Staff View ({role}) • Active IPGX Weekly Fuel Surcharge Applied: {fuel_pct:.1f}% (Configured by Supervisor).")
 
     # 1. Particular Weight Quote Export (Excel, CSV & PDF)
@@ -4314,7 +4446,7 @@ with tab_calc:
         else:
             st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
 
-    # WhatsApp Sharing Section (Option 1: One-Click Formatted Text Quote + Option 2: Native PDF File Share Sheet)
+    # WhatsApp Sharing Section (Option 1: One-Click Formatted Text Quote + All Destinations Share + Option 2: Native PDF File Share Sheet)
     if is_cust:
         me_c1, me_c2 = st.columns(2)
         with me_c1:
@@ -4324,15 +4456,13 @@ with tab_calc:
                 placeholder="Enter your name",
                 key="calc_me_name_inp",
             ).strip()
+            me_name_cur = st.session_state.me_name
         with me_c2:
-            st.session_state.me_designation = st.text_input(
-                "Designation",
-                value=st.session_state.get("me_designation", ""),
-                placeholder="Enter your designation",
-                key="calc_me_desg_inp",
-            ).strip()
+            st.session_state.me_designation = "Marketing Executive"
+            me_desg_cur = "Marketing Executive"
+            st.text_input("Designation", value="Marketing Executive", disabled=True, key="calc_me_desg_fixed")
 
-    wa_col1, wa_col2, wa_col3 = st.columns([1.4, 1.4, 1.4])
+    wa_col1, wa_col2, wa_col3, wa_col4 = st.columns([1.3, 1.2, 1.2, 1.2])
     with wa_col1:
         cust_mobile = st.text_input(
             "Customer WhatsApp Mobile (Optional, 10 digits)",
@@ -4341,38 +4471,69 @@ with tab_calc:
             key="wa_cust_mobile",
         )
     wa_text = build_whatsapp_quote_message(sel_country, wt_gms, export_tariff_df, generated_ts)
+    if not extra_slabs_df.empty:
+        extra_lines = ["", "*Additional Weight Slabs:*"]
+        for _, er_row in extra_slabs_df.iterrows():
+            w_lbl = str(er_row["Weight Slab"]).strip()
+            s_lbl = str(er_row["Product / Service Category"]).strip()
+            p_col = "Final Postage" if "Final Postage" in extra_slabs_df.columns else "Final Postage (Incl. 18% GST)"
+            p_lbl = str(er_row[p_col]).strip()
+            extra_lines.append(f"• [{w_lbl}] *{s_lbl}*: {p_lbl}")
+        wa_text = wa_text + "\n" + "\n".join(extra_lines)
+
     if is_cust:
         sender_bits = []
-        if st.session_state.get("me_name"):
-            sender_bits.append(f"*Shared By:* {st.session_state['me_name']}")
-        if st.session_state.get("me_designation"):
-            sender_bits.append(f"*Designation:* {st.session_state['me_designation']}")
-        if sender_bits:
-            wa_text = wa_text + "\n" + " | ".join(sender_bits)
+        if me_name_cur:
+            sender_bits.append(f"*Shared By:* {me_name_cur}")
+        sender_bits.append("*Designation:* Marketing Executive")
+        wa_text = wa_text + "\n" + " | ".join(sender_bits)
+
     encoded_wa_text = urllib.parse.quote(wa_text)
     digits_only = "".join(ch for ch in cust_mobile if ch.isdigit())
     if len(digits_only) == 10:
-        wa_url = f"https://wa.me/91{digits_only}?text={encoded_wa_text}"
+        wa_base_url = f"https://wa.me/91{digits_only}"
     elif len(digits_only) > 10:
-        wa_url = f"https://wa.me/{digits_only}?text={encoded_wa_text}"
+        wa_base_url = f"https://wa.me/{digits_only}"
     else:
-        wa_url = f"https://wa.me/?text={encoded_wa_text}"
+        wa_base_url = "https://wa.me/"
+    wa_url = f"{wa_base_url}?text={encoded_wa_text}"
+
+    all_dest_wa_msg = build_all_destinations_whatsapp_message(
+        all_dest_list=country_list,
+        tariff_master_df=tariff_master_df,
+        df_avail_in=df_avail,
+        df_delay_in=df_delay,
+        wt_gms=wt_gms,
+        fuel_pct_val=fuel_pct,
+        is_customer_view=bool(is_cust),
+        shared_by_name=me_name_cur,
+        shared_by_desg=me_desg_cur,
+        gen_ts=generated_ts,
+    )
+    all_dest_wa_url = f"{wa_base_url}?text={urllib.parse.quote(all_dest_wa_msg)}"
 
     with wa_col2:
         st.write("")
         st.write("")
         st.link_button(
-            "💬 Share Quote Text on WhatsApp",
+            "💬 Share Quote (WA)",
             url=wa_url,
             use_container_width=True,
         )
 
     with wa_col3:
         st.write("")
+        st.write("")
+        st.link_button(
+            "🌍 Share All Destinations",
+            url=all_dest_wa_url,
+            use_container_width=True,
+        )
+
+    with wa_col4:
+        st.write("")
         if HAS_REPORTLAB and pdf_bytes is not None:
-            _me_share_note = ""
-            if is_cust and (st.session_state.get("me_name") or st.session_state.get("me_designation")):
-                _me_share_note = f" | Shared by {st.session_state.get('me_name', '')} ({st.session_state.get('me_designation', '')})".replace(" ()", "")
+            _me_share_note = f" | Shared by {me_name_cur} (Marketing Executive)" if me_name_cur else ""
             render_whatsapp_pdf_share_button(
                 pdf_bytes=pdf_bytes,
                 filename=f"India_Post_Tariff_{safe_country}_{wt_gms}g.pdf",

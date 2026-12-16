@@ -3373,9 +3373,16 @@ def generate_routing_pdf(summary_df, full_routing_df, generated_ts):
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
     story.append(dir_tbl)
+    footer_sender_parts = []
+    if str(shared_by_name or "").strip():
+        footer_sender_parts.append(f"<b>Shared By:</b> {str(shared_by_name).strip()}")
+    if str(shared_by_desg or "").strip():
+        footer_sender_parts.append(f"<b>Designation:</b> {str(shared_by_desg).strip()}")
+    footer_sender_clause = (" &nbsp;|&nbsp; " + " &nbsp;|&nbsp; ".join(footer_sender_parts)) if footer_sender_parts else ""
+
     story.append(
         Paragraph(
-            f"International Business Centre, O/o The Director, Foreign Post, Chennai 600001 &nbsp;|&nbsp; Report Generated on: {generated_ts}",
+            f"International Business Centre, O/o The Director, Foreign Post, Chennai 600001{footer_sender_clause} &nbsp;|&nbsp; Report Generated on: {generated_ts}",
             foot_style,
         )
     )
@@ -3734,7 +3741,7 @@ def generate_tariff_excel(country_name, weight_gms, tariff_df, comp_df, generate
     return buf.getvalue()
 
 
-def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_ts, is_all_destinations=False):
+def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_ts, is_all_destinations=False, shared_by_name="", shared_by_desg=""):
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=14, rightMargin=14, topMargin=16, bottomMargin=16)
     styles = getSampleStyleSheet()
@@ -3745,12 +3752,19 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
     foot_style = ParagraphStyle("IPFoot", parent=styles["Normal"], fontSize=8, textColor=colors.HexColor("#8B0000"), alignment=1, spaceBefore=8)
 
     scope_label = "All Destinations & All Categories (250g, 500g, 1 Kg – 35 Kg)" if is_all_destinations else country_name
+    shared_parts = []
+    if str(shared_by_name or "").strip():
+        shared_parts.append(f"<b>Shared By:</b> {str(shared_by_name).strip()}")
+    if str(shared_by_desg or "").strip():
+        shared_parts.append(f"<b>Designation:</b> {str(shared_by_desg).strip()}")
+    shared_clause = (" &nbsp;|&nbsp; " + " &nbsp;|&nbsp; ".join(shared_parts)) if shared_parts else ""
+
     sub_line = (
         f"<b>Scope:</b> All Destinations & All Categories (250g, 500g, 1 Kg to Max Weight in 1 Kg steps) &nbsp;|&nbsp; "
-        f"All tariffs inclusive of 18% GST &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}"
+        f"All tariffs inclusive of 18% GST{shared_clause} &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}"
         if is_all_destinations
         else f"<b>Destination:</b> {country_name} &nbsp;|&nbsp; <b>Weight:</b> {weight_gms} g ({weight_gms/1000:.3f} kg) &nbsp;|&nbsp; "
-             f"All tariffs inclusive of 18% GST &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}"
+             f"All tariffs inclusive of 18% GST{shared_clause} &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}"
     )
 
     story = [
@@ -3859,7 +3873,8 @@ def build_whatsapp_quote_message(country_name, weight_gms, tariff_df, generated_
     has_fuel_pct = "Fuel Surcharge % (IPGX Only)" in tariff_df.columns
     for _, row in tariff_df.iterrows():
         svc = str(row["Product / Service Category"]).strip()
-        postage = str(row["Final Postage (Incl. 18% GST)"]).strip()
+        postage_col = "Final Postage" if "Final Postage" in tariff_df.columns else "Final Postage (Incl. 18% GST)"
+        postage = str(row[postage_col]).strip()
         suffix_parts = []
         if has_max_wt:
             max_wt = str(row["Max Weight"]).strip()
@@ -4224,11 +4239,26 @@ with tab_calc:
 
     st.subheader("Calculated Postage & Service Status")
     full_df = pd.DataFrame(results)
+    me_name_cur = st.session_state.get("me_name", "").strip() if is_cust else ""
+    me_desg_cur = st.session_state.get("me_designation", "").strip() if is_cust else ""
+
     if is_cust:
-        export_tariff_df = full_df[["Product / Service Category", "Final Postage (Incl. 18% GST)", "Fuel Surcharge % (IPGX Only)"]]
+        cust_rows = []
+        for _, r_item in full_df.iterrows():
+            cat_lbl = str(r_item["Product / Service Category"])
+            pg_raw = str(r_item["Final Postage (Incl. 18% GST)"])
+            if cat_lbl == "India Post Global Express (IPGX)" and icov:
+                pg_disp = f"{pg_raw} (Inclusive of 18% GST | Fuel Surcharge: {fuel_pct:.1f}%)"
+            else:
+                pg_disp = f"{pg_raw} (Inclusive of 18% GST)" if pg_raw.startswith("₹") else pg_raw
+            cust_rows.append({
+                "Product / Service Category": cat_lbl,
+                "Final Postage": pg_disp,
+            })
+        export_tariff_df = pd.DataFrame(cust_rows)
         st.dataframe(export_tariff_df, use_container_width=True, hide_index=True)
         export_comp_df = None
-        st.caption(f"Marketing Executive View • Final postage includes 18% GST • Active IPGX Fuel Surcharge: {fuel_pct:.1f}%.")
+        st.caption(f"Marketing Executive View • All postage rates are inclusive of 18% GST • IPGX Fuel Surcharge: {fuel_pct:.1f}%.")
     else:
         export_tariff_df = full_df
         export_comp_df = None
@@ -4241,7 +4271,19 @@ with tab_calc:
     safe_country = sel_country.replace(" ", "_")
     excel_bytes = generate_tariff_excel(sel_country, wt_gms, export_tariff_df, export_comp_df, generated_ts)
     csv_bytes = export_tariff_df.to_csv(index=False).encode("utf-8-sig")
-    pdf_bytes = generate_tariff_pdf(sel_country, wt_gms, export_tariff_df, export_comp_df, generated_ts) if HAS_REPORTLAB else None
+    pdf_bytes = (
+        generate_tariff_pdf(
+            sel_country,
+            wt_gms,
+            export_tariff_df,
+            export_comp_df,
+            generated_ts,
+            shared_by_name=me_name_cur,
+            shared_by_desg=me_desg_cur,
+        )
+        if HAS_REPORTLAB
+        else None
+    )
 
     dl1, dl2, dl3 = st.columns(3)
     with dl1:
@@ -4328,11 +4370,14 @@ with tab_calc:
     with wa_col3:
         st.write("")
         if HAS_REPORTLAB and pdf_bytes is not None:
+            _me_share_note = ""
+            if is_cust and (st.session_state.get("me_name") or st.session_state.get("me_designation")):
+                _me_share_note = f" | Shared by {st.session_state.get('me_name', '')} ({st.session_state.get('me_designation', '')})".replace(" ()", "")
             render_whatsapp_pdf_share_button(
                 pdf_bytes=pdf_bytes,
                 filename=f"India_Post_Tariff_{safe_country}_{wt_gms}g.pdf",
                 title_text=f"India Post Tariff Quote - {sel_country} ({wt_gms}g)",
-                share_body_text=f"India Post International Tariff Quote for {sel_country} ({wt_gms} g)",
+                share_body_text=f"India Post International Tariff Quote for {sel_country} ({wt_gms} g){_me_share_note}",
             )
         else:
             st.caption("Enable `reportlab` for PDF file share.")

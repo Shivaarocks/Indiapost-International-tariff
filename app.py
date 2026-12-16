@@ -370,6 +370,19 @@ def init_routing_db(country_list):
             CREATE INDEX IF NOT EXISTS idx_handover_iso_date ON airline_handover_items(handover_iso_date);
             CREATE INDEX IF NOT EXISTS idx_handover_airline ON airline_handover_items(airline_name);
             CREATE INDEX IF NOT EXISTS idx_handover_dest ON airline_handover_items(destination_name);
+
+            CREATE TABLE IF NOT EXISTS category_tariff_master (
+                destination TEXT NOT NULL,
+                category_key TEXT NOT NULL,
+                available TEXT DEFAULT 'Yes',
+                first_slab_gst REAL DEFAULT 0.0,
+                addl_slab_gst REAL DEFAULT 0.0,
+                slab_grams INTEGER DEFAULT 250,
+                max_weight_kg REAL DEFAULT 2.0,
+                updated_at TEXT DEFAULT '',
+                PRIMARY KEY (destination, category_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_cat_tariff_dest ON category_tariff_master(destination);
             """
         )
 
@@ -802,6 +815,329 @@ def save_routing_data(df_routing):
         conn.close()
 
 
+
+
+
+# =========================================================
+# REGISTERED LETTER & CATEGORY TARIFF / MAX SLAB MANAGEMENT
+# =========================================================
+def sync_and_load_tariff_master(excel_path, df_countries, df_avail, all_dests):
+    """
+    Ensures every destination in `all_dests` has tariff & max-weight slab entries for:
+      - EMS Speed Post — Documents (250g slab)
+      - EMS Speed Post — Merchandise (250g slab)
+      - International Air Parcel (250g slab)
+      - International Tracked Packet (ITPS) (50g slab)
+      - Registered Letter (20g initial slab + 20g additional slab, max 2 Kg)
+    Returns a DataFrame with one row per destination containing all slabs & max weights.
+    """
+    lk_map = {}
+    for _, r in df_countries.iterrows():
+        lk_map[str(r["Country_Name"]).strip()] = r
+
+    av_map = {}
+    for _, r in df_avail.iterrows():
+        av_map[str(r["Country / Destination"]).strip()] = r
+
+    conn = get_routing_db_conn()
+    try:
+        existing_rows = conn.execute(
+            "SELECT destination, category_key, available, first_slab_gst, addl_slab_gst, slab_grams, max_weight_kg FROM category_tariff_master"
+        ).fetchall()
+        db_map = {(str(d).strip(), str(k).strip()): (str(av), float(f1 or 0), float(a1 or 0), int(sg or 250), float(mkg or 0)) for d, k, av, f1, a1, sg, mkg in existing_rows}
+
+        ts_now = get_ist_timestamp()
+        to_insert = []
+        for dest in all_dests:
+            cr = lk_map.get(dest)
+            ar = av_map.get(dest)
+
+            defaults = {
+                "ems_doc": (
+                    str(ar.iloc[2]).strip() if ar is not None else "Yes",
+                    float(cr["EMS_Doc_First250_GST"]) if cr is not None and pd.notna(cr["EMS_Doc_First250_GST"]) else 1200.0,
+                    float(cr["EMS_Doc_Add250_GST"]) if cr is not None and pd.notna(cr["EMS_Doc_Add250_GST"]) else 350.0,
+                    250,
+                    float(cr["EMS_Doc_MaxKg"]) if cr is not None and pd.notna(cr["EMS_Doc_MaxKg"]) else 35.0,
+                ),
+                "ems_mer": (
+                    str(ar.iloc[4]).strip() if ar is not None else "Yes",
+                    float(cr["EMS_Mer_First250_GST"]) if cr is not None and pd.notna(cr["EMS_Mer_First250_GST"]) else 1450.0,
+                    float(cr["EMS_Mer_Add250_GST"]) if cr is not None and pd.notna(cr["EMS_Mer_Add250_GST"]) else 420.0,
+                    250,
+                    float(cr["EMS_Mer_MaxKg"]) if cr is not None and pd.notna(cr["EMS_Mer_MaxKg"]) else 35.0,
+                ),
+                "air_parcel": (
+                    str(ar.iloc[6]).strip() if ar is not None else "Yes",
+                    float(cr["AP_First250_GST"]) if cr is not None and pd.notna(cr["AP_First250_GST"]) else 850.0,
+                    float(cr["AP_Add250_GST"]) if cr is not None and pd.notna(cr["AP_Add250_GST"]) else 280.0,
+                    250,
+                    float(cr["AP_MaxKg"]) if cr is not None and pd.notna(cr["AP_MaxKg"]) else 20.0,
+                ),
+                "itps": (
+                    str(ar.iloc[8]).strip() if ar is not None else "Yes",
+                    float(cr["ITPS_First50_GST"]) if cr is not None and pd.notna(cr["ITPS_First50_GST"]) else 220.0,
+                    float(cr["ITPS_Add50_GST"]) if cr is not None and pd.notna(cr["ITPS_Add50_GST"]) else 85.0,
+                    50,
+                    float(cr["ITPS_MaxKg"]) if cr is not None and pd.notna(cr["ITPS_MaxKg"]) else 2.0,
+                ),
+                "reg_letter": (
+                    "Yes",
+                    140.0,
+                    65.0,
+                    20,
+                    2.0,
+                ),
+            }
+
+            for c_key, d_tup in defaults.items():
+                if (dest, c_key) not in db_map:
+                    db_map[(dest, c_key)] = d_tup
+                    to_insert.append((dest, c_key, d_tup[0], d_tup[1], d_tup[2], d_tup[3], d_tup[4], ts_now))
+
+        if to_insert:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO category_tariff_master
+                (destination, category_key, available, first_slab_gst, addl_slab_gst, slab_grams, max_weight_kg, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                to_insert,
+            )
+            conn.commit()
+
+        out_rows = []
+        for dest in all_dests:
+            ed = db_map[(dest, "ems_doc")]
+            em = db_map[(dest, "ems_mer")]
+            ap = db_map[(dest, "air_parcel")]
+            it = db_map[(dest, "itps")]
+            rl = db_map[(dest, "reg_letter")]
+            out_rows.append({
+                "Destination": dest,
+                "EMS_Doc_Avail": ed[0], "EMS_Doc_First": ed[1], "EMS_Doc_Add": ed[2], "EMS_Doc_MaxKg": ed[4],
+                "EMS_Mer_Avail": em[0], "EMS_Mer_First": em[1], "EMS_Mer_Add": em[2], "EMS_Mer_MaxKg": em[4],
+                "AP_Avail": ap[0], "AP_First": ap[1], "AP_Add": ap[2], "AP_MaxKg": ap[4],
+                "ITPS_Avail": it[0], "ITPS_First": it[1], "ITPS_Add": it[2], "ITPS_MaxKg": it[4],
+                "RegLetter_Avail": rl[0], "RegLetter_First": rl[1], "RegLetter_Add": rl[2], "RegLetter_SlabG": rl[3], "RegLetter_MaxKg": rl[4],
+            })
+        return pd.DataFrame(out_rows)
+    finally:
+        conn.close()
+
+
+def save_category_tariff_dataframe(df_in, excel_path=None):
+    """Persists updated tariff slabs & max weight slabs across all categories into SQLite (and syncs Excel if provided)."""
+    ts_now = get_ist_timestamp()
+    conn = get_routing_db_conn()
+    try:
+        upsert_rows = []
+        for _, r in df_in.iterrows():
+            dest = str(r.get("Destination", "") or "").strip()
+            if not dest:
+                continue
+            upsert_rows.append((
+                dest, "ems_doc",
+                str(r.get("EMS_Doc_Avail", "Yes")).strip() or "Yes",
+                float(r.get("EMS_Doc_First", 1200.0) or 0.0),
+                float(r.get("EMS_Doc_Add", 350.0) or 0.0),
+                250,
+                float(r.get("EMS_Doc_MaxKg", 35.0) or 0.0),
+                ts_now,
+            ))
+            upsert_rows.append((
+                dest, "ems_mer",
+                str(r.get("EMS_Mer_Avail", "Yes")).strip() or "Yes",
+                float(r.get("EMS_Mer_First", 1450.0) or 0.0),
+                float(r.get("EMS_Mer_Add", 420.0) or 0.0),
+                250,
+                float(r.get("EMS_Mer_MaxKg", 35.0) or 0.0),
+                ts_now,
+            ))
+            upsert_rows.append((
+                dest, "air_parcel",
+                str(r.get("AP_Avail", "Yes")).strip() or "Yes",
+                float(r.get("AP_First", 850.0) or 0.0),
+                float(r.get("AP_Add", 280.0) or 0.0),
+                250,
+                float(r.get("AP_MaxKg", 20.0) or 0.0),
+                ts_now,
+            ))
+            upsert_rows.append((
+                dest, "itps",
+                str(r.get("ITPS_Avail", "Yes")).strip() or "Yes",
+                float(r.get("ITPS_First", 220.0) or 0.0),
+                float(r.get("ITPS_Add", 85.0) or 0.0),
+                50,
+                float(r.get("ITPS_MaxKg", 2.0) or 0.0),
+                ts_now,
+            ))
+            upsert_rows.append((
+                dest, "reg_letter",
+                str(r.get("RegLetter_Avail", "Yes")).strip() or "Yes",
+                float(r.get("RegLetter_First", 140.0) or 0.0),
+                float(r.get("RegLetter_Add", 65.0) or 0.0),
+                int(r.get("RegLetter_SlabG", 20) or 20),
+                float(r.get("RegLetter_MaxKg", 2.0) or 0.0),
+                ts_now,
+            ))
+
+        conn.executemany(
+            """
+            INSERT INTO category_tariff_master
+            (destination, category_key, available, first_slab_gst, addl_slab_gst, slab_grams, max_weight_kg, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(destination, category_key) DO UPDATE SET
+                available=excluded.available,
+                first_slab_gst=excluded.first_slab_gst,
+                addl_slab_gst=excluded.addl_slab_gst,
+                slab_grams=excluded.slab_grams,
+                max_weight_kg=excluded.max_weight_kg,
+                updated_at=excluded.updated_at
+            """,
+            upsert_rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    if excel_path and os.path.exists(excel_path):
+        wb = openpyxl.load_workbook(excel_path)
+        ws_lk = wb["LookupLists"]
+        ws_av = wb["Service Availability Master"]
+        lk_row_map = {str(ws_lk.cell(r, 5).value).strip().upper(): r for r in range(2, ws_lk.max_row + 1) if ws_lk.cell(r, 5).value}
+        av_row_map = {str(ws_av.cell(r, 2).value).strip().upper(): r for r in range(5, ws_av.max_row + 1) if ws_av.cell(r, 2).value}
+
+        for _, r in df_in.iterrows():
+            du = str(r.get("Destination", "") or "").strip().upper()
+            if du in lk_row_map:
+                lr = lk_row_map[du]
+                ws_lk.cell(lr, 6).value = float(r.get("EMS_Doc_First", 1200.0) or 0.0)
+                ws_lk.cell(lr, 7).value = float(r.get("EMS_Doc_Add", 350.0) or 0.0)
+                ws_lk.cell(lr, 8).value = float(r.get("EMS_Doc_MaxKg", 35.0) or 0.0)
+                ws_lk.cell(lr, 9).value = float(r.get("EMS_Mer_First", 1450.0) or 0.0)
+                ws_lk.cell(lr, 10).value = float(r.get("EMS_Mer_Add", 420.0) or 0.0)
+                ws_lk.cell(lr, 11).value = float(r.get("EMS_Mer_MaxKg", 35.0) or 0.0)
+                ws_lk.cell(lr, 12).value = float(r.get("AP_First", 850.0) or 0.0)
+                ws_lk.cell(lr, 13).value = float(r.get("AP_Add", 280.0) or 0.0)
+                ws_lk.cell(lr, 14).value = float(r.get("AP_MaxKg", 20.0) or 0.0)
+                ws_lk.cell(lr, 15).value = float(r.get("ITPS_First", 220.0) or 0.0)
+                ws_lk.cell(lr, 16).value = float(r.get("ITPS_Add", 85.0) or 0.0)
+                ws_lk.cell(lr, 17).value = float(r.get("ITPS_MaxKg", 2.0) or 0.0)
+            if du in av_row_map:
+                ar = av_row_map[du]
+                ws_av.cell(ar, 3).value = str(r.get("EMS_Doc_Avail", "Yes")).strip() or "Yes"
+                ws_av.cell(ar, 5).value = str(r.get("EMS_Mer_Avail", "Yes")).strip() or "Yes"
+                ws_av.cell(ar, 7).value = str(r.get("AP_Avail", "Yes")).strip() or "Yes"
+                ws_av.cell(ar, 9).value = str(r.get("ITPS_Avail", "Yes")).strip() or "Yes"
+
+        wb.save(excel_path)
+        load_data_cached.clear()
+
+
+def generate_tariff_slabs_template_excel(tariff_master_df):
+    """Generates a downloadable Excel template (.xlsx) for editing tariff slabs & max weight slabs across all categories."""
+    buf = io.BytesIO()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Tariff_Max_Slabs"
+
+    red_fill = PatternFill(start_color="CE2029", end_color="CE2029", fill_type="solid")
+    gold_fill = PatternFill(start_color="FFCC00", end_color="FFCC00", fill_type="solid")
+    cream_fill = PatternFill(start_color="FFFDF5", end_color="FFFDF5", fill_type="solid")
+    white_font = Font(color="FFFFFF", bold=True, size=10)
+    maroon_font = Font(color="8B0000", bold=True, size=10)
+    thin = Side(style="thin", color="D9C9A3")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    cols = list(tariff_master_df.columns)
+    end_col_letter = openpyxl.utils.get_column_letter(len(cols))
+    ws.merge_cells(f"A1:{end_col_letter}1")
+    ws["A1"] = "INDIA POST — All Categories Tariff & Maximum Weight Slab Configuration Template"
+    ws["A1"].fill = red_fill
+    ws["A1"].font = Font(color="FFFFFF", bold=True, size=12)
+    ws.row_dimensions[1].height = 24
+
+    ws.merge_cells(f"A2:{end_col_letter}2")
+    ws["A2"] = "Edit First Slab (Incl. GST), Addl. Slab (Incl. GST), Max Weight (Kg) & Availability (Yes/No) for EMS Doc, EMS Mer, Air Parcel, ITPS & Registered Letter."
+    ws["A2"].fill = gold_fill
+    ws["A2"].font = maroon_font
+    ws.row_dimensions[2].height = 20
+
+    for c_idx, c_name in enumerate(cols, start=1):
+        cell = ws.cell(4, c_idx, c_name)
+        cell.fill = red_fill
+        cell.font = white_font
+        cell.border = border
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for r_idx_zero, row in enumerate(tariff_master_df.itertuples(index=False)):
+        r_idx = 5 + r_idx_zero
+        for c_idx, val in enumerate(row, start=1):
+            cell = ws.cell(r_idx, c_idx, val)
+            cell.border = border
+            if r_idx % 2 == 1:
+                cell.fill = cream_fill
+
+    for col in ws.columns:
+        col_letter = openpyxl.utils.get_column_letter(col[0].column)
+        ws.column_dimensions[col_letter].width = 18
+
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def parse_tariff_slabs_upload(uploaded_file, current_master_df):
+    """Parses uploaded Excel file with updated tariff & max weight slabs across all categories."""
+    xl = pd.ExcelFile(uploaded_file)
+    sname = "Tariff_Max_Slabs" if "Tariff_Max_Slabs" in xl.sheet_names else xl.sheet_names[0]
+    raw_prev = pd.read_excel(xl, sheet_name=sname, header=None, nrows=8)
+    hdr_idx = 0
+    for r_i in range(len(raw_prev)):
+        r_vals = [str(v).strip() for v in raw_prev.iloc[r_i].tolist()]
+        if "Destination" in r_vals and "RegLetter_First" in r_vals:
+            hdr_idx = r_i
+            break
+    df_up = pd.read_excel(xl, sheet_name=sname, header=hdr_idx)
+    if "Destination" not in df_up.columns:
+        raise ValueError("Uploaded Excel must contain a 'Destination' column.")
+
+    out_df = current_master_df.copy()
+    dest_lookup = {str(d).strip().upper(): d for d in out_df["Destination"].tolist()}
+    matched_cnt = 0
+
+    num_cols = [
+        "EMS_Doc_First", "EMS_Doc_Add", "EMS_Doc_MaxKg",
+        "EMS_Mer_First", "EMS_Mer_Add", "EMS_Mer_MaxKg",
+        "AP_First", "AP_Add", "AP_MaxKg",
+        "ITPS_First", "ITPS_Add", "ITPS_MaxKg",
+        "RegLetter_First", "RegLetter_Add", "RegLetter_SlabG", "RegLetter_MaxKg",
+    ]
+    avail_cols = ["EMS_Doc_Avail", "EMS_Mer_Avail", "AP_Avail", "ITPS_Avail", "RegLetter_Avail"]
+
+    for _, r in df_up.iterrows():
+        raw_d = str(r.get("Destination", "") or "").strip()
+        if not raw_d or raw_d.lower() == "nan":
+            continue
+        canon_d = dest_lookup.get(raw_d.upper())
+        if not canon_d:
+            continue
+        m = out_df["Destination"] == canon_d
+        for ac in avail_cols:
+            if ac in df_up.columns and pd.notna(r.get(ac)):
+                v_str = str(r.get(ac)).strip().capitalize()
+                if v_str in ("Yes", "No"):
+                    out_df.loc[m, ac] = v_str
+        for nc in num_cols:
+            if nc in df_up.columns and pd.notna(r.get(nc)):
+                try:
+                    out_df.loc[m, nc] = float(r.get(nc))
+                except Exception:
+                    pass
+        matched_cnt += 1
+
+    return out_df, matched_cnt
 
 
 # =========================================================
@@ -3076,8 +3412,22 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
         )
         selected_type = st.selectbox("Select User Type", ["Marketing Executive", "Booking Counter PA", "FPO User", "Supervisor"])
         if selected_type == "Marketing Executive":
-            st.info("Marketing Executive tariff lookup & rate comparison mode — no password required.")
+            st.info("Marketing Executive tariff lookup mode — enter your Name & Designation for WhatsApp tariff sharing.")
+            me_name_inp = st.text_input(
+                "Marketing Executive Name",
+                value=st.session_state.get("me_name", ""),
+                placeholder="e.g., R. Karthik",
+                key="login_me_name",
+            )
+            me_desg_inp = st.text_input(
+                "Designation",
+                value=st.session_state.get("me_designation", ""),
+                placeholder="e.g., Marketing Executive, IBC Chennai",
+                key="login_me_desg",
+            )
             if st.button("Enter Marketing Executive Portal →", use_container_width=True):
+                st.session_state.me_name = me_name_inp.strip()
+                st.session_state.me_designation = me_desg_inp.strip()
                 st.session_state.authenticated_role = "Marketing Executive"
                 st.session_state.last_alerted_country = None
                 st.rerun()
@@ -3175,7 +3525,7 @@ def build_comparison(country_name, services, fuel_pct):
                 n = max(1, math.ceil(wg / s["slab_g"]))
                 r[s["name"]] = f"₹ {round(s['base'] + (n - 1) * s['addl'], 2):,.2f}"
         cov, _, _, _, _, ipgx_amt = calc_ipgx(country_name, wg, fuel_pct)
-        r["India Post Global Express (IPGX)"] = ipgx_amt if cov else "—"
+        r["India Post Global Express (IPGX)", "Registered Letter"] = ipgx_amt if cov else "—"
         rows.append(r)
     return pd.DataFrame(rows)
 
@@ -3655,6 +4005,9 @@ def load_data(path):
 
 
 def save_avail(path, df_u):
+    if not os.path.exists(path):
+        load_data_cached.clear()
+        return
     wb = openpyxl.load_workbook(path)
     ws = wb["Service Availability Master"]
     rmap = {str(ws.cell(r, 2).value).strip(): r for r in range(5, ws.max_row + 1) if ws.cell(r, 2).value}
@@ -3668,6 +4021,9 @@ def save_avail(path, df_u):
 
 
 def save_delays(path, df_u):
+    if not os.path.exists(path):
+        load_data_cached.clear()
+        return
     wb = openpyxl.load_workbook(path)
     ws = wb["Delay in Delivery List"]
     for r in range(5, 155):
@@ -3721,7 +4077,7 @@ def popup_delay(country_name, delay_df):
 
 
 if not os.path.exists(EXCEL_FILE):
-    st.error(f"Missing workbook `{EXCEL_FILE}` in the app folder.")
+    st.error(f"Missing workbook `{EXCEL_FILE}` in the app folder. Place your tariff workbook there to load all destination rates.")
     render_footer()
     st.stop()
 
@@ -3778,13 +4134,14 @@ with tab_calc:
     with c3:
         st.metric("Equivalent Weight", f"{wt_gms / 1000:.3f} kg")
 
-    crow = df_countries[df_countries["Country_Name"] == sel_country].iloc[0]
-    arow = df_avail[df_avail["Country / Destination"] == sel_country].iloc[0]
+    tariff_master_df = sync_and_load_tariff_master(EXCEL_FILE, df_countries, df_avail, country_list)
+    trow = tariff_master_df[tariff_master_df["Destination"] == sel_country].iloc[0]
     services = [
-        {"name": "EMS Speed Post — Documents", "avail": arow.iloc[2], "base": crow["EMS_Doc_First250_GST"], "addl": crow["EMS_Doc_Add250_GST"], "max_kg": crow["EMS_Doc_MaxKg"], "slab_g": 250},
-        {"name": "EMS Speed Post — Merchandise", "avail": arow.iloc[4], "base": crow["EMS_Mer_First250_GST"], "addl": crow["EMS_Mer_Add250_GST"], "max_kg": crow["EMS_Mer_MaxKg"], "slab_g": 250},
-        {"name": "International Air Parcel", "avail": arow.iloc[6], "base": crow["AP_First250_GST"], "addl": crow["AP_Add250_GST"], "max_kg": crow["AP_MaxKg"], "slab_g": 250},
-        {"name": "International Tracked Packet (ITPS)", "avail": arow.iloc[8], "base": crow["ITPS_First50_GST"], "addl": crow["ITPS_Add50_GST"], "max_kg": crow["ITPS_MaxKg"], "slab_g": 50},
+        {"name": "EMS Speed Post — Documents", "avail": trow["EMS_Doc_Avail"], "base": trow["EMS_Doc_First"], "addl": trow["EMS_Doc_Add"], "max_kg": trow["EMS_Doc_MaxKg"], "slab_g": 250},
+        {"name": "EMS Speed Post — Merchandise", "avail": trow["EMS_Mer_Avail"], "base": trow["EMS_Mer_First"], "addl": trow["EMS_Mer_Add"], "max_kg": trow["EMS_Mer_MaxKg"], "slab_g": 250},
+        {"name": "International Air Parcel", "avail": trow["AP_Avail"], "base": trow["AP_First"], "addl": trow["AP_Add"], "max_kg": trow["AP_MaxKg"], "slab_g": 250},
+        {"name": "International Tracked Packet (ITPS)", "avail": trow["ITPS_Avail"], "base": trow["ITPS_First"], "addl": trow["ITPS_Add"], "max_kg": trow["ITPS_MaxKg"], "slab_g": 50},
+        {"name": "Registered Letter", "avail": trow["RegLetter_Avail"], "base": trow["RegLetter_First"], "addl": trow["RegLetter_Add"], "max_kg": trow["RegLetter_MaxKg"], "slab_g": int(trow["RegLetter_SlabG"] or 20)},
     ]
 
     unavail_list = [s["name"] for s in services if str(s["avail"]).strip() != "Yes" or pd.isna(s["max_kg"]) or s["max_kg"] <= 0]
@@ -3838,9 +4195,10 @@ with tab_calc:
         results.append({
             "Product / Service Category": s["name"], "Master Service Status": st_t, "Delivery Performance": dl_t,
             "Weight Check": wt_t, "Final Postage (Incl. 18% GST)": pg_t,
+            "Fuel Surcharge % (IPGX Only)": "—",
             "Base / Slab (Incl. GST)": f"₹ {s['base']:,.2f}" if mkg > 0 else "—",
             "Addl. Slab / Fuel (Incl. GST)": f"₹ {s['addl']:,.2f}" if mkg > 0 else "—",
-            "Max Weight": f"{int(mkg)} Kg" if mkg > 0 else "—",
+            "Max Weight": f"{mkg:g} Kg" if mkg > 0 else "—",
         })
 
     icov, istat, iwt, ibase, ifuel, ifinal = calc_ipgx(sel_country, wt_gms, fuel_pct)
@@ -3849,19 +4207,17 @@ with tab_calc:
         "Product / Service Category": "India Post Global Express (IPGX)", "Master Service Status": istat,
         "Delivery Performance": "—" if not icov else ("⚠️ Delay in Delivery" if idel else "On Time Delivery"),
         "Weight Check": iwt, "Final Postage (Incl. 18% GST)": ifinal,
+        "Fuel Surcharge % (IPGX Only)": f"{fuel_pct:.1f}%" if icov else "—",
         "Base / Slab (Incl. GST)": ibase, "Addl. Slab / Fuel (Incl. GST)": ifuel, "Max Weight": "300 Kg" if icov else "—",
     })
 
     st.subheader("Calculated Postage & Service Status")
     full_df = pd.DataFrame(results)
     if is_cust:
-        export_tariff_df = full_df[["Product / Service Category", "Final Postage (Incl. 18% GST)", "Max Weight"]]
+        export_tariff_df = full_df[["Product / Service Category", "Final Postage (Incl. 18% GST)", "Fuel Surcharge % (IPGX Only)"]]
         st.dataframe(export_tariff_df, use_container_width=True, hide_index=True)
-        st.divider()
-        st.subheader(f"📊 Service-Wise Rate Comparison Chart — {sel_country} (Incl. 18% GST)")
-        export_comp_df = build_comparison(sel_country, services, fuel_pct)
-        st.dataframe(export_comp_df, use_container_width=True, hide_index=True)
-        st.caption("Note: All displayed tariffs include 18% GST. IPGX rates are dynamic and include the applicable weekly fuel surcharge.")
+        export_comp_df = None
+        st.caption(f"Marketing Executive View • Final postage includes 18% GST • Active IPGX Fuel Surcharge: {fuel_pct:.1f}%.")
     else:
         export_tariff_df = full_df
         export_comp_df = None
@@ -3906,6 +4262,23 @@ with tab_calc:
             st.info("Add `reportlab` to `requirements.txt` to enable PDF export.")
 
     # WhatsApp Sharing Section (Option 1: One-Click Formatted Text Quote + Option 2: Native PDF File Share Sheet)
+    if is_cust:
+        me_c1, me_c2 = st.columns(2)
+        with me_c1:
+            st.session_state.me_name = st.text_input(
+                "Marketing Executive Name",
+                value=st.session_state.get("me_name", ""),
+                placeholder="Enter your name",
+                key="calc_me_name_inp",
+            ).strip()
+        with me_c2:
+            st.session_state.me_designation = st.text_input(
+                "Designation",
+                value=st.session_state.get("me_designation", ""),
+                placeholder="Enter your designation",
+                key="calc_me_desg_inp",
+            ).strip()
+
     wa_col1, wa_col2, wa_col3 = st.columns([1.4, 1.4, 1.4])
     with wa_col1:
         cust_mobile = st.text_input(
@@ -3915,6 +4288,14 @@ with tab_calc:
             key="wa_cust_mobile",
         )
     wa_text = build_whatsapp_quote_message(sel_country, wt_gms, export_tariff_df, generated_ts)
+    if is_cust:
+        sender_bits = []
+        if st.session_state.get("me_name"):
+            sender_bits.append(f"*Shared By:* {st.session_state['me_name']}")
+        if st.session_state.get("me_designation"):
+            sender_bits.append(f"*Designation:* {st.session_state['me_designation']}")
+        if sender_bits:
+            wa_text = wa_text + "\n" + " | ".join(sender_bits)
     encoded_wa_text = urllib.parse.quote(wa_text)
     digits_only = "".join(ch for ch in cust_mobile if ch.isdigit())
     if len(digits_only) == 10:
@@ -3945,8 +4326,8 @@ with tab_calc:
         else:
             st.caption("Enable `reportlab` for PDF file share.")
 
-    # 2. Complete Postal Tariff Export across All Destinations & Categories (250g, 500g, 1 Kg .. Max Weight)
-    render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="calc_tab")
+    if not is_cust:
+        render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="calc_tab")
 
 cat_opts = ["All Categories", "EMS Speed Post — Documents", "EMS Speed Post — Merchandise", "International Air Parcel", "International Tracked Packet (ITPS)", "India Post Global Express (IPGX)"]
 
@@ -4675,6 +5056,39 @@ if is_sup:
             st.session_state.last_alerted_country = None
             st.success("Updated!")
             st.rerun()
+
+        st.divider()
+        st.markdown("### 5B. Tariff & Maximum Weight Slabs for All Categories (Incl. Registered Letter) — Excel Download & Upload")
+        st.caption("Download the Excel template to update tariff slabs and maximum weight limits across all destinations for EMS Documents, EMS Merchandise, Air Parcel, ITPS, and Registered Letter, then upload it back.")
+        t_master_df = sync_and_load_tariff_master(EXCEL_FILE, df_countries, df_avail, country_list)
+        t_tpl_bytes = generate_tariff_slabs_template_excel(t_master_df)
+        ts_c1, ts_c2 = st.columns([1.4, 2.2])
+        with ts_c1:
+            st.write("")
+            st.download_button(
+                label="📥 Download Tariff & Max Slabs Excel (.xlsx)",
+                data=t_tpl_bytes,
+                file_name="India_Post_Tariff_And_Max_Slabs_Template.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="sup_dl_tariff_slabs_tpl",
+            )
+        with ts_c2:
+            up_slabs_xlsx = st.file_uploader(
+                "Upload Updated Tariff & Max Slabs Excel (.xlsx)",
+                type=["xlsx"],
+                key="sup_up_tariff_slabs_file",
+            )
+        if up_slabs_xlsx is not None:
+            if st.button("🚀 Apply & Save Uploaded Tariff / Max Slabs Excel", key="sup_apply_slabs_xlsx_btn"):
+                try:
+                    updated_slabs_df, m_cnt = parse_tariff_slabs_upload(up_slabs_xlsx, t_master_df)
+                    save_category_tariff_dataframe(updated_slabs_df, excel_path=EXCEL_FILE)
+                    st.session_state.last_alerted_country = None
+                    st.success(f"Updated Tariff & Maximum Weight Slabs for {m_cnt} destination(s) across all categories (including Registered Letter)!")
+                    st.rerun()
+                except Exception as ex_s:
+                    st.error(f"Could not import tariff slabs Excel: {ex_s}")
 
         st.divider()
         with open(EXCEL_FILE, "rb") as fx:

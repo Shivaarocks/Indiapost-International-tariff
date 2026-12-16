@@ -3855,11 +3855,22 @@ def build_whatsapp_quote_message(country_name, weight_gms, tariff_df, generated_
         f"*Weight:* {weight_gms} g ({weight_gms / 1000:.3f} kg)",
         "----------------------------------------",
     ]
+    has_max_wt = "Max Weight" in tariff_df.columns
+    has_fuel_pct = "Fuel Surcharge % (IPGX Only)" in tariff_df.columns
     for _, row in tariff_df.iterrows():
         svc = str(row["Product / Service Category"]).strip()
         postage = str(row["Final Postage (Incl. 18% GST)"]).strip()
-        max_wt = str(row["Max Weight"]).strip()
-        lines.append(f"• *{svc}*: {postage} (Max: {max_wt})")
+        suffix_parts = []
+        if has_max_wt:
+            max_wt = str(row["Max Weight"]).strip()
+            if max_wt and max_wt != "—":
+                suffix_parts.append(f"Max: {max_wt}")
+        if has_fuel_pct:
+            fuel_lbl = str(row["Fuel Surcharge % (IPGX Only)"]).strip()
+            if fuel_lbl and fuel_lbl != "—":
+                suffix_parts.append(f"IPGX Fuel: {fuel_lbl}")
+        suffix = f" ({', '.join(suffix_parts)})" if suffix_parts else ""
+        lines.append(f"• *{svc}*: {postage}{suffix}")
     lines.extend([
         "----------------------------------------",
         "_All tariffs are inclusive of 18% GST._",

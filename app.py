@@ -3144,9 +3144,23 @@ def calc_ipgx(country_name, weight_gms, fuel_pct):
         rate = IPGX_FLAT_30[key]
         base = float(billed * rate)
         lbl = f"{billed} Kg × ₹{rate}/kg"
-    fuel_amt = round(base * (fuel_pct / 100.0), 2)
-    total = round((base + fuel_amt) * 1.18, 2)
-    return (True, "Available", f"Within Limit ({lbl})", f"₹ {base * 1.18:,.2f} (Base ₹{base:,.0f})", f"₹ {fuel_amt * 1.18:,.2f} ({fuel_pct:.1f}% Fuel)", f"₹ {total:,.2f}")
+    # `base` from IPGX_RATES / IPGX_FLAT_30 already includes the 20% India Post markup:
+    #   base = pre_markup_tariff * 1.20  =>  pre_markup_tariff = base / 1.20
+    # Fuel surcharge is calculated on the tariff WITHOUT the 20% markup (`pre_markup_tariff`),
+    # and 18% GST is added separately on the base tariff and on the fuel surcharge.
+    pre_markup_tariff = base / 1.20
+    fuel_raw = round(pre_markup_tariff * (fuel_pct / 100.0), 2)
+    base_with_gst = round(base * 1.18, 2)
+    fuel_with_gst = round(fuel_raw * 1.18, 2)
+    total = round(base_with_gst + fuel_with_gst, 2)
+    return (
+        True,
+        "Available",
+        f"Within Limit ({lbl})",
+        f"₹ {base_with_gst:,.2f} (Base ₹{base:,.0f} + 18% GST)",
+        f"₹ {fuel_with_gst:,.2f} ({fuel_pct:.1f}% Fuel ₹{fuel_raw:,.2f} + 18% GST)",
+        f"₹ {total:,.2f}",
+    )
 
 
 def build_comparison(country_name, services, fuel_pct):

@@ -3741,19 +3741,64 @@ def build_all_destinations_whatsapp_message(all_dest_list, tariff_master_df, df_
 
 
 def build_comparison(country_name, services, fuel_pct):
-    slabs_g = [("250 g", 250), ("500 g", 500), ("1 Kg", 1000), ("2 Kg", 2000), ("5 Kg", 5000), ("10 Kg", 10000), ("15 Kg", 15000), ("20 Kg", 20000)]
+    """Builds the pivoted Service-Wise Rate Comparison Chart matching the exact layout:
+    Columns: Weight Slab | IPGX | EMS | ITPS | Air Parcel | Registered Letter
+    Rows: 250 g, 500 g, 1 kg, 2 kg, 5 kg, 10 kg, 15 kg, 20 kg
+    """
+    slabs_g = [
+        ("250 g", 250),
+        ("500 g", 500),
+        ("1 kg", 1000),
+        ("2 kg", 2000),
+        ("5 kg", 5000),
+        ("10 kg", 10000),
+        ("15 kg", 15000),
+        ("20 kg", 20000),
+    ]
+    svc_map = {s["name"]: s for s in services}
+
+    def _fmt_std(svc_obj, wg):
+        if not svc_obj or str(svc_obj.get("avail", "")).strip() != "Yes":
+            return "—"
+        mkg = float(svc_obj.get("max_kg", 0) or 0)
+        if mkg <= 0 or wg > int(round(mkg * 1000)):
+            return "—"
+        n = max(1, math.ceil(wg / svc_obj["slab_g"]))
+        return f"₹ {round(svc_obj['base'] + (n - 1) * svc_obj['addl'], 2):,.2f}"
+
     rows = []
     for lbl, wg in slabs_g:
-        r = {"Weight Slab": lbl}
-        for s in services:
-            if str(s["avail"]).strip() != "Yes" or s["max_kg"] <= 0 or wg > int(s["max_kg"] * 1000):
-                r[s["name"]] = "—"
-            else:
-                n = max(1, math.ceil(wg / s["slab_g"]))
-                r[s["name"]] = f"₹ {round(s['base'] + (n - 1) * s['addl'], 2):,.2f}"
         cov, _, _, _, _, ipgx_amt = calc_ipgx(country_name, wg, fuel_pct)
-        r["India Post Global Express (IPGX)", "Registered Letter"] = ipgx_amt if cov else "—"
-        rows.append(r)
+        ipgx_val = ipgx_amt if (cov and str(ipgx_amt).startswith("₹")) else "—"
+
+        ems_obj = svc_map.get("EMS Speed Post — Merchandise") or svc_map.get("EMS Speed Post — Documents")
+        ems_val = _fmt_std(ems_obj, wg)
+
+        itps_val = _fmt_std(svc_map.get("International Tracked Packet (ITPS)"), wg)
+        ap_val = _fmt_std(svc_map.get("International Air Parcel"), wg)
+
+        rl_obj = svc_map.get("Registered Letter")
+        if rl_obj and str(rl_obj.get("avail", "")).strip() == "Yes":
+            _, _, rl_pg, _ = calc_registered_letter(
+                country_name,
+                wg,
+                rl_obj.get("base"),
+                rl_obj.get("addl"),
+                rl_obj.get("slab_g", 20),
+                rl_obj.get("max_kg", 2.0),
+            )
+            rl_val = rl_pg if str(rl_pg).startswith("₹") else "—"
+        else:
+            rl_val = "—"
+
+        rows.append({
+            "Weight Slab": lbl,
+            "IPGX": ipgx_val,
+            "EMS": ems_val,
+            "ITPS": itps_val,
+            "Air Parcel": ap_val,
+            "Registered Letter": rl_val,
+        })
     return pd.DataFrame(rows)
 
 
@@ -4466,11 +4511,7 @@ with tab_calc:
     me_name_cur = st.session_state.get("me_name", "").strip() if is_cust else ""
     me_desg_cur = "Marketing Executive" if is_cust else ""
 
-    extra_slabs_g = _get_extra_slabs_for_weight(int(wt_gms))
-    extra_rows_all = []
-    for ex_wg in extra_slabs_g:
-        extra_rows_all.extend(_compute_postage_rows_for_weight(sel_country, ex_wg, services, act_delays, fuel_pct, is_customer_view=bool(is_cust)))
-    extra_slabs_df = pd.DataFrame(extra_rows_all)
+    comp_chart_df = build_comparison(sel_country, services, fuel_pct)
 
     if is_cust:
         cust_rows = []
@@ -4488,17 +4529,19 @@ with tab_calc:
         export_tariff_df = pd.DataFrame(cust_rows)
         st.dataframe(export_tariff_df, use_container_width=True, hide_index=True)
 
-        st.markdown(f"#### ➕ Additional Weight Slabs for {sel_country} ({', '.join(f'{x} g' for x in extra_slabs_g)})")
-        st.dataframe(extra_slabs_df, use_container_width=True, hide_index=True)
+        st.markdown(f"#### 📊 Service-Wise Rate Comparison Chart — {sel_country} (Incl. 18% GST)")
+        st.dataframe(comp_chart_df, use_container_width=True, hide_index=True)
 
-        export_comp_df = extra_slabs_df
+        export_comp_df = comp_chart_df
+        extra_slabs_df = comp_chart_df
         st.caption(f"Marketing Executive View • All postage rates are inclusive of 18% GST • IPGX Fuel Surcharge: {fuel_pct:.1f}%.")
     else:
         export_tariff_df = full_df
-        export_comp_df = extra_slabs_df
+        export_comp_df = comp_chart_df
+        extra_slabs_df = comp_chart_df
         st.dataframe(full_df, use_container_width=True, hide_index=True)
-        st.markdown(f"#### ➕ Additional Weight Slabs for {sel_country} ({', '.join(f'{x} g' for x in extra_slabs_g)})")
-        st.dataframe(extra_slabs_df, use_container_width=True, hide_index=True)
+        st.markdown(f"#### 📊 Service-Wise Rate Comparison Chart — {sel_country} (Incl. 18% GST)")
+        st.dataframe(comp_chart_df, use_container_width=True, hide_index=True)
         st.caption(f"Staff View ({role}) • Active IPGX Weekly Fuel Surcharge Applied: {fuel_pct:.1f}% (Configured by Supervisor).")
 
     # 1. Particular Weight Quote Export (Excel, CSV & PDF)
@@ -4576,13 +4619,17 @@ with tab_calc:
         )
     wa_text = build_whatsapp_quote_message(sel_country, wt_gms, export_tariff_df, generated_ts)
     if not extra_slabs_df.empty:
-        extra_lines = ["", "*Additional Weight Slabs:*"]
+        extra_lines = ["", "*Service-Wise Rate Comparison Chart (Incl. 18% GST):*"]
         for _, er_row in extra_slabs_df.iterrows():
             w_lbl = str(er_row["Weight Slab"]).strip()
-            s_lbl = str(er_row["Product / Service Category"]).strip()
-            p_col = "Final Postage" if "Final Postage" in extra_slabs_df.columns else "Final Postage (Incl. 18% GST)"
-            p_lbl = str(er_row[p_col]).strip()
-            extra_lines.append(f"• [{w_lbl}] *{s_lbl}*: {p_lbl}")
+            parts = []
+            for col_name in ["IPGX", "EMS", "ITPS", "Air Parcel", "Registered Letter"]:
+                if col_name in extra_slabs_df.columns:
+                    val = str(er_row[col_name]).strip()
+                    if val and val != "—":
+                        parts.append(f"{col_name}: {val}")
+            if parts:
+                extra_lines.append(f"• *{w_lbl}*: " + " | ".join(parts))
         wa_text = wa_text + "\n" + "\n".join(extra_lines)
 
     if is_cust:

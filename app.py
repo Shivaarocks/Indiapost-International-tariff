@@ -200,7 +200,7 @@ def get_secret(key, fallback):
 ROLE_PASSWORDS = {
     "Booking Counter PA": get_secret("PA_PASSWORD", "counter123"),
     "FPO User": get_secret("FPO_PASSWORD", "fpo123"),
-    "Supervisor": get_secret("ADMIN_PASSWORD", "indiapost123"),
+    "Super user": get_secret("ADMIN_PASSWORD", "indiapost123"),
 }
 
 
@@ -331,7 +331,7 @@ def init_routing_db(country_list):
                 category TEXT DEFAULT 'Office Memorandum',
                 file_name TEXT NOT NULL,
                 file_path TEXT NOT NULL,
-                uploaded_by TEXT DEFAULT 'Supervisor',
+                uploaded_by TEXT DEFAULT 'Super user',
                 uploaded_at TEXT DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_om_order_date ON om_notifications(order_date DESC);
@@ -515,7 +515,7 @@ def init_routing_db(country_list):
 
 
 def get_all_destinations_list(excel_countries):
-    """Combines Excel master country list with any Supervisor-added destinations in SQLite."""
+    """Combines Excel master country list with any Super user-added destinations in SQLite."""
     conn = get_routing_db_conn()
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS custom_destinations (destination TEXT PRIMARY KEY, created_at TEXT DEFAULT '')")
@@ -1156,7 +1156,7 @@ def _format_file_size_label(file_path):
     return "PDF"
 
 
-def save_om_notification_pdf(order_date_str, subject_str, category_str, uploaded_pdf_file, uploaded_by="Supervisor"):
+def save_om_notification_pdf(order_date_str, subject_str, category_str, uploaded_pdf_file, uploaded_by="Super user"):
     """Stores an uploaded O.M. or Circular PDF file on disk and records its metadata in SQLite."""
     os.makedirs(OM_UPLOAD_DIR, exist_ok=True)
     ts_now = get_ist_timestamp()
@@ -3050,6 +3050,8 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
     ws_ref["D1"] = "Suspension_Types"
     ws_ref["E1"] = "Countries"
     ws_ref["F1"] = "Leg_Types"
+    ws_ref["G1"] = "LEG1_Sectors"
+    ws_ref["H1"] = "LEG2_Sectors"
 
     conn_opts = ["Direct", "Transit via Other Country", "Suspended"]
     dir_opts = ["Direct from Chennai (MAA)", "Ramp Transfer via Mumbai (BOM)", "Ramp Transfer via Delhi (DEL)", "Ramp Transfer via Bangalore (BLR)", "—"]
@@ -3071,6 +3073,17 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
     for i, v in enumerate(lt_opts, start=2):
         ws_ref.cell(i, 6, v)
 
+    leg1_opts = ["—"] + sorted(
+        {str(v).strip() for v in leg_master_df[leg_master_df["Leg Type"] == "LEG 1"]["Sector Label"].dropna().tolist() if str(v).strip()}
+    )
+    leg2_opts = ["—"] + sorted(
+        {str(v).strip() for v in leg_master_df[leg_master_df["Leg Type"] == "LEG 2"]["Sector Label"].dropna().tolist() if str(v).strip()}
+    )
+    for i, v in enumerate(leg1_opts, start=2):
+        ws_ref.cell(i, 7, v)
+    for i, v in enumerate(leg2_opts, start=2):
+        ws_ref.cell(i, 8, v)
+
     ws_ref.sheet_state = "hidden"
 
     # Apply Excel DataValidations to Routing_Configuration
@@ -3079,18 +3092,24 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
     dv_tr_cntry = DataValidation(type="list", formula1=f"=Transit_Country_Master!$B$4:$B${max_tc_row}", allow_blank=True)
     dv_tr_type = DataValidation(type="list", formula1="=Reference_Lists!$C$2:$C$4", allow_blank=True)
     dv_susp = DataValidation(type="list", formula1="=Reference_Lists!$D$2:$D$4", allow_blank=True)
+    dv_leg1 = DataValidation(type="list", formula1=f"=Reference_Lists!$G$2:$G${len(leg1_opts)+1}", allow_blank=True, errorStyle="information")
+    dv_leg2 = DataValidation(type="list", formula1=f"=Reference_Lists!$H$2:$H${len(leg2_opts)+1}", allow_blank=True, errorStyle="information")
 
     ws.add_data_validation(dv_conn)
     ws.add_data_validation(dv_dir)
     ws.add_data_validation(dv_tr_cntry)
     ws.add_data_validation(dv_tr_type)
     ws.add_data_validation(dv_susp)
+    ws.add_data_validation(dv_leg1)
+    ws.add_data_validation(dv_leg2)
 
     dv_conn.add(f"B5:B{max_data_r}")
     dv_dir.add(f"C5:C{max_data_r}")
     dv_tr_cntry.add(f"D5:D{max_data_r}")
     dv_tr_type.add(f"E5:E{max_data_r}")
     dv_susp.add(f"F5:F{max_data_r}")
+    dv_leg1.add(f"G5:G{max_data_r}")
+    dv_leg2.add(f"H5:H{max_data_r}")
 
     dv_leg_type = DataValidation(type="list", formula1="=Reference_Lists!$F$2:$F$3", allow_blank=False)
     ws_leg.add_data_validation(dv_leg_type)
@@ -3466,7 +3485,7 @@ def render_footer():
 if "authenticated_role" not in st.session_state:
     st.session_state.authenticated_role = None
 
-if st.session_state.authenticated_role not in ["Marketing Executive", "Booking Counter PA", "FPO User", "Supervisor"]:
+if st.session_state.authenticated_role not in ["Marketing Executive", "Booking Counter PA", "FPO User", "Super user"]:
     _, login_col, _ = st.columns([1.1, 1.5, 1.1])
     with login_col:
         st.markdown(
@@ -3482,7 +3501,7 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
             '<p style="margin:0;color:#5C4500;font-size:0.92rem;font-weight:600;">Select your user category to enter the portal.</p></div>',
             unsafe_allow_html=True,
         )
-        selected_type = st.selectbox("Select User Type", ["Marketing Executive", "Booking Counter PA", "FPO User", "Supervisor"])
+        selected_type = st.selectbox("Select User Type", ["Marketing Executive", "Booking Counter PA", "FPO User", "Super user"])
         if selected_type == "Marketing Executive":
             st.info("Marketing Executive tariff lookup mode — enter your Name for WhatsApp tariff sharing (Designation: Marketing Executive).")
             me_name_inp = st.text_input(
@@ -4443,7 +4462,7 @@ init_routing_db(excel_country_list)
 country_list = get_all_destinations_list(excel_country_list)
 
 role = st.session_state.authenticated_role
-is_cust, is_pa, is_fpo, is_sup = role == "Marketing Executive", role == "Booking Counter PA", role == "FPO User", role == "Supervisor"
+is_cust, is_pa, is_fpo, is_sup = role == "Marketing Executive", role == "Booking Counter PA", role == "FPO User", role == "Super user"
 
 bl, br = st.columns([4, 1])
 with bl:
@@ -4473,7 +4492,7 @@ elif is_fpo:
 else:
     tab_calc, tab_admin, tab_sup_handover, tab_om_sup = st.tabs([
         "🧮 Postage & Service Status",
-        "🔐 Supervisor Admin Panel",
+        "🔐 Super user Admin Panel",
         "📊 Airline Handover Dashboard",
         "📜 O.M. and Notifications",
     ])
@@ -4607,7 +4626,7 @@ with tab_calc:
         st.dataframe(full_df, use_container_width=True, hide_index=True)
         st.markdown(f"#### 📊 Service-Wise Rate Comparison Chart — {sel_country} (Incl. 18% GST)")
         st.dataframe(comp_chart_df, use_container_width=True, hide_index=True)
-        st.caption(f"Staff View ({role}) • Active IPGX Weekly Fuel Surcharge Applied: {fuel_pct:.1f}% (Configured by Supervisor).")
+        st.caption(f"Staff View ({role}) • Active IPGX Weekly Fuel Surcharge Applied: {fuel_pct:.1f}% (Configured by Super user).")
 
     # 1. Particular Weight Quote Export (Excel, CSV & PDF)
     st.markdown(f"#### 🧾 Download & Share Quote for Selected Destination & Weight ({sel_country} — {wt_gms} g)")
@@ -4995,7 +5014,7 @@ if is_fpo:
 
 if is_sup:
     with tab_admin:
-        st.subheader("Supervisor Operational Controls")
+        st.subheader("Super user Operational Controls")
         if st.session_state.get("sup_routing_confirm_msg"):
             st.success(st.session_state["sup_routing_confirm_msg"], icon="✅")
             st.toast(st.session_state["sup_routing_confirm_msg"], icon="✅")
@@ -5263,6 +5282,7 @@ if is_sup:
             updated_routing.loc[mask, "LEG 2 Airline & Sector"] = leg2_val
             updated_routing.loc[mask, "Remarks"] = route_remarks
             save_routing_data(updated_routing)
+            st.cache_data.clear()
             st.session_state["fpo_routing_export_ready"] = False
             st.session_state["sup_routing_export_ready"] = False
 
@@ -5323,6 +5343,7 @@ if is_sup:
                             uploaded_route_xlsx, routing_df_sup, country_list
                         )
                         save_routing_data(new_routing_df)
+                        st.cache_data.clear()
                         st.session_state["fpo_routing_export_ready"] = False
                         st.session_state["sup_routing_export_ready"] = False
                         if changed_dests:
@@ -5408,6 +5429,7 @@ if is_sup:
                         bulk_changed.append(f"{dest_name} ({ctype})")
 
                 save_routing_data(full_r)
+                st.cache_data.clear()
                 st.session_state["fpo_routing_export_ready"] = False
                 st.session_state["sup_routing_export_ready"] = False
                 if bulk_changed:
@@ -5421,7 +5443,7 @@ if is_sup:
                 st.rerun()
 
         st.divider()
-        st.markdown("### 📊 Live Routing Summary Dashboard & Directory (Supervisor View)")
+        st.markdown("### 📊 Live Routing Summary Dashboard & Directory (Super user View)")
         latest_routing_sup = load_routing_data(country_list)
         sup_kpis, sup_summary_df, sup_tc_counts_df = build_routing_summary_dashboard(latest_routing_sup)
         sup_last_db_ts = get_latest_routing_db_timestamp(latest_routing_sup)
@@ -5596,7 +5618,7 @@ if is_sup:
                         subject_str=om_subject,
                         category_str=om_doc_type,
                         uploaded_pdf_file=om_pdf_file,
-                        uploaded_by="Supervisor",
+                        uploaded_by="Super user",
                     )
                     st.session_state["sup_routing_confirm_msg"] = (
                         f"Published O.M. / Circular PDF: **{om_subject.strip()}** (Order Date: **{formatted_om_dt}**)."
@@ -5606,7 +5628,7 @@ if is_sup:
         render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="sup_admin_tab")
 
     with tab_sup_handover:
-        render_airline_handover_monitoring_dashboard(latest_routing_sup, current_role="Supervisor", key_prefix="sup_ho")
+        render_airline_handover_monitoring_dashboard(latest_routing_sup, current_role="Super user", key_prefix="sup_ho")
 
     with tab_om_sup:
         render_om_notifications_card(allow_delete=True, key_prefix="sup_om")

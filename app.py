@@ -3475,27 +3475,92 @@ IPGX_ALIASES = {"UNITED ARAB EMIRATES": "UAE", "UAE": "UAE", "UNITED STATES OF A
 
 
 
-def calc_registered_letter(country_name, weight_gms, reg_first_gst=140.0, reg_addl_gst=65.0, reg_slab_g=20, reg_max_kg=2.0):
-    """
-    Calculates Registered Letter postage (inclusive of 18% GST).
-    Uses initial slab (`reg_first_gst` for first `reg_slab_g` grams, or 20g default) +
-    additional slabs (`reg_addl_gst` per `reg_slab_g` grams above initial slab) up to `reg_max_kg` (default 2 Kg).
-    """
-    mkg = float(reg_max_kg or 0.0)
-    f_gst = float(reg_first_gst or 0.0)
-    a_gst = float(reg_addl_gst or 0.0)
-    s_g = max(1, int(reg_slab_g or 20))
+ASIA_COUNTRIES = {
+    "AFGHANISTAN", "BAHRAIN", "BANGLADESH", "BHUTAN", "BRUNEI DARUSSALAM", "CAMBODIA", "CHINA",
+    "CYPRUS", "HONG KONG", "INDONESIA", "IRAN", "IRAQ", "ISRAEL", "JAPAN", "JORDAN", "KAZAKHSTAN",
+    "KOREA (REP.)", "KUWAIT", "KYRGYZSTAN", "LAOS", "LEBANON", "MACAO", "MALAYSIA", "MALDIVES",
+    "MONGOLIA", "MYANMAR", "NEPAL", "OMAN", "PAKISTAN", "PANAMA", "PHILIPPINES", "QATAR",
+    "SAUDI ARABIA", "SINGAPORE", "SRI LANKA", "SYRIA", "TAIWAN", "TAJIKISTAN", "THAILAND",
+    "TIMOR-LESTE", "TURKEY", "TURKMENISTAN", "UNITED ARAB EMIRATES", "UZBEKISTAN", "VIETNAM", "YEMEN"
+}
+EUROPE_COUNTRIES = {
+    "ALBANIA", "ANDORRA", "ARMENIA", "AUSTRIA", "AZERBAIJAN", "BELARUS", "BELGIUM",
+    "BOSNIA AND HERZEGOVINA", "BULGARIA", "CROATIA", "CYPRUS", "CZECH REPUBLIC", "DENMARK",
+    "ESTONIA", "FINLAND", "FRANCE", "GEORGIA", "GERMANY", "GREECE", "HUNGARY", "ICELAND",
+    "IRELAND", "ITALY", "KOSOVO", "LATVIA", "LIECHTENSTEIN", "LITHUANIA", "LUXEMBOURG",
+    "MALTA", "MOLDOVA", "MONACO", "MONTENEGRO", "NETHERLANDS", "NORTH MACEDONIA", "NORWAY",
+    "POLAND", "PORTUGAL", "ROMANIA", "RUSSIAN FEDERATION", "SAN MARINO", "SERBIA", "SLOVAKIA",
+    "SLOVENIA", "SPAIN", "SWEDEN", "SWITZERLAND", "TURKEY", "UKRAINE", "UNITED KINGDOM", "VATICAN CITY"
+}
+AFRICA_COUNTRIES = {
+    "ALGERIA", "ANGOLA", "BENIN", "BOTSWANA", "BURKINA FASO", "BURUNDI", "CAMEROON", "CAPE VERDE",
+    "CENTRAL AFRICAN REPUBLIC", "CHAD", "COMOROS", "CONGO", "CONGO (DEM. REP.)", "COTE D'IVOIRE",
+    "DJIBOUTI", "EGYPT", "EQUATORIAL GUINEA", "ERITREA", "ESWATINI", "ETHIOPIA", "GABON", "GAMBIA",
+    "GHANA", "GUINEA", "GUINEA-BISSAU", "KENYA", "LESOTHO", "LIBERIA", "LIBYA", "MADAGASCAR",
+    "MALAWI", "MALI", "MAURITANIA", "MAURITIUS", "MOROCCO", "MOZAMBIQUE", "NAMIBIA", "NIGER",
+    "NIGERIA", "RWANDA", "SAO TOME AND PRINCIPE", "SENEGAL", "SEYCHELLES", "SIERRA LEONE", "SOMALIA",
+    "SOUTH AFRICA", "SOUTH SUDAN", "SUDAN", "TANZANIA", "TOGO", "TUNISIA", "UGANDA", "ZAMBIA", "ZIMBABWE"
+}
+NORTH_AMERICA_AUS_COUNTRIES = {
+    "UNITED STATES OF AMERICA", "UNITED STATES", "USA", "CANADA", "MEXICO",
+    "AUSTRALIA", "NEW ZEALAND", "FIJI", "PAPUA NEW GUINEA", "SAMOA", "SOLOMON ISLANDS", "TONGA", "VANUATU"
+}
+SOUTH_AMERICA_COUNTRIES = {
+    "ARGENTINA", "BOLIVIA", "BRAZIL", "CHILE", "COLOMBIA", "ECUADOR", "GUYANA", "PARAGUAY",
+    "PERU", "SURINAME", "TRINIDAD AND TOBAGO", "URUGUAY", "VENEZUELA"
+}
 
-    if mkg <= 0:
-        return ("Available", "No Tariff Defined", "No Tariff Defined", "—")
-    if weight_gms > int(round(mkg * 1000)):
-        return ("Available", f"Exceeds Max ({mkg:g} Kg)", "Exceeds Max Weight", f"{mkg:g} Kg")
-    if weight_gms <= s_g:
-        amt = round(f_gst, 2)
+
+def get_air_surcharge_per_20g(country_name):
+    c_up = str(country_name or "").strip().upper()
+    if c_up in SOUTH_AMERICA_COUNTRIES:
+        return 10.0, "South America (₹10/20g)"
+    if c_up in NORTH_AMERICA_AUS_COUNTRIES:
+        return 8.0, "North America & Australia (₹8/20g)"
+    if c_up in EUROPE_COUNTRIES:
+        return 5.0, "Europe (₹5/20g)"
+    if c_up in AFRICA_COUNTRIES:
+        return 5.0, "Africa (₹5/20g)"
+    if c_up in ASIA_COUNTRIES:
+        return 4.0, "Asia (₹4/20g)"
+    return 5.0, "Other / Default (₹5/20g)"
+
+
+def calc_registered_letter(country_name, weight_gms, reg_first_gst=None, reg_addl_gst=None, reg_slab_g=20, reg_max_kg=2.0):
+    """
+    Calculates Registered Letter postage (inclusive of 18% GST) per Basic Tariff for Air Letter-Post Items:
+      - LETTERS (up to 2000 gms):
+          * USA: First 20g = ₹32.00; every additional 20g or part thereof = ₹22.00
+          * All other countries: First 20g = ₹25.00; every additional 20g or part thereof = ₹15.00
+      - Air surcharge fee (every 20g or part thereof, added to surface letter tariff):
+          * Asia: ₹4.00 | Europe: ₹5.00 | Africa: ₹5.00 | North America & Australia: ₹8.00 | South America: ₹10.00
+      - 18% GST applied on the combined postage + air surcharge.
+    """
+    max_g = int(round(float(reg_max_kg or 2.0) * 1000))
+    if max_g <= 0:
+        max_g = 2000
+    if weight_gms > max_g:
+        return ("Available", f"Exceeds Max ({max_g // 1000 if max_g >= 1000 else max_g} Kg)", "Exceeds Max Weight", f"{max_g / 1000:g} Kg")
+
+    c_up = str(country_name or "").strip().upper()
+    is_usa = c_up in ("UNITED STATES OF AMERICA", "UNITED STATES", "USA")
+    first_20_surf = 32.0 if is_usa else 25.0
+    addl_20_surf = 22.0 if is_usa else 15.0
+
+    slab_unit = max(1, int(reg_slab_g or 20))
+    slabs_20g = max(1, math.ceil(weight_gms / slab_unit))
+
+    if slabs_20g == 1:
+        surface_amt = first_20_surf
     else:
-        addl_slabs = math.ceil((weight_gms - s_g) / s_g)
-        amt = round(f_gst + addl_slabs * a_gst, 2)
-    return ("Available", "Within Limit", f"₹ {amt:,.2f}", f"{mkg:g} Kg")
+        surface_amt = first_20_surf + (slabs_20g - 1) * addl_20_surf
+
+    air_fee_20g, _ = get_air_surcharge_per_20g(country_name)
+    air_surcharge_amt = slabs_20g * air_fee_20g
+
+    total_pre_gst = surface_amt + air_surcharge_amt
+    total_with_gst = round(total_pre_gst * 1.18, 2)
+    return ("Available", "Within Limit", f"₹ {total_with_gst:,.2f}", f"{max_g / 1000:g} Kg")
 
 
 def calc_ipgx(country_name, weight_gms, fuel_pct):
@@ -3608,8 +3673,10 @@ def _compute_postage_rows_for_weight(country_name, wg_val, services_list, act_de
 
 
 def _get_extra_slabs_for_weight(base_wt_g):
-    """Returns 3 additional weight slabs in grams (e.g., for 1000g -> [2000, 3000, 5000])."""
-    candidates = [base_wt_g * 2, base_wt_g * 3, base_wt_g * 5]
+    """Returns 3 additional weight slabs in grams (for 1000g -> [2000, 3000, 5000])."""
+    if base_wt_g == 1000:
+        return [2000, 3000, 5000]
+    candidates = [base_wt_g + 1000, base_wt_g + 2000, base_wt_g + 4000]
     out = []
     for c in candidates:
         c_int = int(min(300000, max(base_wt_g + 500, c)))

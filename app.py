@@ -2992,7 +2992,57 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
             if r_idx % 2 == 1:
                 c.fill = cream_fill
 
-    # Sheet 3: Reference_Lists (for Excel dropdown validations)
+    # Sheet 3: Transit_Country_Master (Master list driving the Transit Country dropdown)
+    ws_tc = wb.create_sheet(title="Transit_Country_Master")
+    tc_cols = ["Transit Country Code", "Transit Country Name", "Hub Region / Gateway", "Default Transit Mode", "Remarks"]
+    tc_end = openpyxl.utils.get_column_letter(len(tc_cols))
+    ws_tc.merge_cells(f"A1:{tc_end}1")
+    ws_tc["A1"] = "INDIA POST — Transit Country Master (Drives Transit Country Dropdown)"
+    ws_tc["A1"].fill = red_fill
+    ws_tc["A1"].font = Font(color="FFFFFF", bold=True, size=12)
+    ws_tc.row_dimensions[1].height = 24
+
+    ws_tc.merge_cells(f"A2:{tc_end}2")
+    ws_tc["A2"] = "Add, edit, or remove Transit Countries in Column B (Transit Country Name). The Transit Country dropdown on Routing_Configuration reads directly from this master."
+    ws_tc["A2"].fill = gold_fill
+    ws_tc["A2"].font = maroon_font
+    ws_tc.row_dimensions[2].height = 20
+
+    for c_idx, c_name in enumerate(tc_cols, start=1):
+        c = ws_tc.cell(3, c_idx, c_name)
+        c.fill = red_fill
+        c.font = white_font
+        c.border = border
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    existing_tc_vals = []
+    if "Transit Country" in routing_df.columns:
+        for v_tc in routing_df["Transit Country"].dropna().tolist():
+            s_tc = str(v_tc).strip()
+            if s_tc and s_tc != "—" and s_tc not in existing_tc_vals:
+                existing_tc_vals.append(s_tc)
+
+    tc_master_rows = [("NONE", "—", "No Transit", "—", "No intermediate transit country")]
+    seen_tc_upper = {"—"}
+    for idx_c, c_name in enumerate(existing_tc_vals + list(country_list), start=1):
+        c_str = str(c_name).strip()
+        if not c_str or c_str.upper() in seen_tc_upper:
+            continue
+        seen_tc_upper.add(c_str.upper())
+        code_str = "".join(ch for ch in c_str.upper() if ch.isalpha())[:3].ljust(3, "X")
+        tc_master_rows.append((f"{code_str}-{idx_c:02d}", c_str, "International Hub", "Closed Transit", ""))
+
+    for idx_zero, tc_r in enumerate(tc_master_rows):
+        r_idx = 4 + idx_zero
+        for c_idx, val in enumerate(tc_r, start=1):
+            c = ws_tc.cell(r_idx, c_idx, val)
+            c.border = border
+            if r_idx % 2 == 1:
+                c.fill = cream_fill
+
+    max_tc_row = 3 + len(tc_master_rows)
+
+    # Sheet 4: Reference_Lists (for Excel dropdown validations)
     ws_ref = wb.create_sheet(title="Reference_Lists")
     ws_ref["A1"] = "Connectivity_Types"
     ws_ref["B1"] = "Direct_Ramp_Options"
@@ -3026,7 +3076,7 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
     # Apply Excel DataValidations to Routing_Configuration
     dv_conn = DataValidation(type="list", formula1="=Reference_Lists!$A$2:$A$4", allow_blank=False)
     dv_dir = DataValidation(type="list", formula1="=Reference_Lists!$B$2:$B$6", allow_blank=True)
-    dv_tr_cntry = DataValidation(type="list", formula1=f"=Reference_Lists!$E$2:$E${len(c_opts)+1}", allow_blank=True)
+    dv_tr_cntry = DataValidation(type="list", formula1=f"=Transit_Country_Master!$B$4:$B${max_tc_row}", allow_blank=True)
     dv_tr_type = DataValidation(type="list", formula1="=Reference_Lists!$C$2:$C$4", allow_blank=True)
     dv_susp = DataValidation(type="list", formula1="=Reference_Lists!$D$2:$D$4", allow_blank=True)
 
@@ -3046,7 +3096,7 @@ def generate_routing_template_excel(routing_df, leg_master_df, country_list):
     ws_leg.add_data_validation(dv_leg_type)
     dv_leg_type.add("A4:A200")
 
-    for sheet_obj in (ws, ws_leg):
+    for sheet_obj in (ws, ws_leg, ws_tc):
         for col in sheet_obj.columns:
             max_len = 0
             col_letter = openpyxl.utils.get_column_letter(col[0].column)
@@ -3081,6 +3131,21 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
         raise ValueError("Uploaded Excel must contain 'Destination' and 'Connectivity Type' columns.")
 
     valid_countries_map = {c.strip().upper(): c for c in country_list}
+    tc_master_map = dict(valid_countries_map)
+    if "Transit_Country_Master" in xl.sheet_names:
+        raw_tc_prev = pd.read_excel(xl, sheet_name="Transit_Country_Master", header=None, nrows=8)
+        tc_hdr_idx = 0
+        for r_i in range(len(raw_tc_prev)):
+            r_vals = [str(v).strip() for v in raw_tc_prev.iloc[r_i].tolist()]
+            if "Transit Country Name" in r_vals:
+                tc_hdr_idx = r_i
+                break
+        df_tc_up = pd.read_excel(xl, sheet_name="Transit_Country_Master", header=tc_hdr_idx)
+        if "Transit Country Name" in df_tc_up.columns:
+            for t_val in df_tc_up["Transit Country Name"].dropna().tolist():
+                t_clean = str(t_val).strip()
+                if t_clean and t_clean != "—" and t_clean.lower() != "nan":
+                    tc_master_map[t_clean.upper()] = t_clean
     updated_df = current_routing_df.copy()
     updated_count = 0
     changed_dests = []
@@ -3145,7 +3210,7 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
             updated_df.loc[m, "LEG 1 Airline & Sector"] = "" if raw_l1 == "—" else raw_l1
             updated_df.loc[m, "LEG 2 Airline & Sector"] = ("" if raw_l2 == "—" else raw_l2) if "Ramp Transfer" in dmode else "—"
         else:
-            tc_canonical = valid_countries_map.get(raw_tc.upper(), "—") if raw_tc and raw_tc != "—" else "—"
+            tc_canonical = tc_master_map.get(raw_tc.upper()) or valid_countries_map.get(raw_tc.upper(), "—") if raw_tc and raw_tc != "—" else "—"
             ttype = raw_tt if raw_tt in ["Closed Transit", "Open Transit"] else "Closed Transit"
             updated_df.loc[m, "Direct / Ramp Option"] = "—"
             updated_df.loc[m, "Transit Country"] = tc_canonical
@@ -4749,6 +4814,41 @@ if is_fpo:
         st.subheader("✈️ International Mail Routing & Airline Connectivity")
         routing_df = load_routing_data(country_list)
         leg_master_df = load_leg_master()
+
+        # 1. Quick Single-Destination Routing Lookup SHOWN FIRST
+        st.markdown("#### 🔎 Check Routing by Destination Country")
+        dest_only_list = sorted(routing_df["Destination"].dropna().unique().tolist())
+        def_r_idx = dest_only_list.index("United States of America") if "United States of America" in dest_only_list else 0
+        quick_dest = st.selectbox(
+            "Select Destination Country to View Routing",
+            dest_only_list,
+            index=def_r_idx,
+            key="fpo_quick_dest_lookup",
+        )
+        q_row = routing_df[routing_df["Destination"] == quick_dest].iloc[0]
+        qd_c1, qd_c2, qd_c3 = st.columns(3)
+        qd_c1.metric("Connectivity Type", str(q_row["Connectivity Type"]))
+        qd_c2.metric("Routing Pathway", str(q_row["Routing Classification"]))
+        qd_c3.metric("Transit / Suspension", str(q_row["Transit Country"]) if q_row["Connectivity Type"] == "Transit via Other Country" else (str(q_row["Suspension Type"]) if q_row["Connectivity Type"] == "Suspended" else str(q_row["Direct / Ramp Option"])))
+        st.dataframe(
+            pd.DataFrame([{
+                "Destination": q_row["Destination"],
+                "Connectivity Type": q_row["Connectivity Type"],
+                "Routing Classification": q_row["Routing Classification"],
+                "Direct / Ramp Option": q_row["Direct / Ramp Option"],
+                "Transit Country": q_row["Transit Country"],
+                "Transit Type": q_row["Transit Type"],
+                "Suspension Type": q_row["Suspension Type"],
+                "LEG 1 Airline & Sector": q_row["LEG 1 Airline & Sector"],
+                "LEG 2 Airline & Sector": q_row["LEG 2 Airline & Sector"],
+                "Remarks": q_row["Remarks"],
+                "Last Updated": q_row["Last Updated"],
+            }]),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.divider()
 
         kpis, summary_df, tc_counts_df = build_routing_summary_dashboard(routing_df)
 

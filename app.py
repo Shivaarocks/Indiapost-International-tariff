@@ -2642,7 +2642,7 @@ def build_routing_summary_dashboard(routing_df):
     temp_susp_count = len(suspended_df[suspended_df["Suspension Type"] == "Temporary Suspension"])
     no_svc_susp_count = len(suspended_df[suspended_df["Suspension Type"] == "No Service Available"])
 
-    # Compute per-Transit-Country counts
+    # Compute per-Transit-Country counts (normalized whitespace & case-safe grouping)
     valid_tc_df = transit_df[
         transit_df["Transit Country"].notna()
         & (~transit_df["Transit Country"].astype(str).str.strip().isin(["", "—", "nan", "None"]))
@@ -2650,13 +2650,17 @@ def build_routing_summary_dashboard(routing_df):
 
     tc_breakdown_rows = []
     if not valid_tc_df.empty:
-        for tc_name, grp in valid_tc_df.groupby("Transit Country"):
-            c_cnt = len(grp[grp["Transit Type"] == "Closed Transit"])
-            o_cnt = len(grp[grp["Transit Type"] == "Open Transit"])
-            dests_list = sorted(grp["Destination"].tolist())
+        valid_tc_df["_tc_clean"] = valid_tc_df["Transit Country"].astype(str).str.strip()
+        valid_tc_df["_tt_clean"] = valid_tc_df["Transit Type"].astype(str).str.strip()
+        valid_tc_df["_tc_key"] = valid_tc_df["_tc_clean"].str.upper()
+        for _, grp in valid_tc_df.groupby("_tc_key", sort=False):
+            tc_label = grp["_tc_clean"].mode().iloc[0] if not grp["_tc_clean"].mode().empty else grp["_tc_clean"].iloc[0]
+            c_cnt = int((grp["_tt_clean"] == "Closed Transit").sum())
+            o_cnt = int((grp["_tt_clean"] == "Open Transit").sum())
+            dests_list = sorted(grp["Destination"].astype(str).str.strip().unique().tolist())
             preview = ", ".join(dests_list[:6]) + (f" (+{len(dests_list) - 6} more)" if len(dests_list) > 6 else "")
             tc_breakdown_rows.append({
-                "Transit Country (Hub)": str(tc_name).strip(),
+                "Transit Country (Hub)": tc_label,
                 "Number of Destinations": len(grp),
                 "Closed Transit": c_cnt,
                 "Open Transit": o_cnt,
@@ -2772,7 +2776,10 @@ def render_transit_country_report_section(routing_df, prefix):
         & (~routing_df["Transit Country"].astype(str).str.strip().isin(["", "—", "nan", "None"]))
     ].copy()
 
-    configured_hubs = sorted(transit_only["Transit Country"].astype(str).str.strip().unique().tolist())
+    transit_only = transit_only.copy()
+    transit_only["_tc_clean"] = transit_only["Transit Country"].astype(str).str.strip()
+    transit_only["_tt_clean"] = transit_only["Transit Type"].astype(str).str.strip()
+    configured_hubs = sorted(transit_only["_tc_clean"].unique().tolist())
     if not configured_hubs:
         st.info("No destinations are currently configured with an intermediate Transit Country.")
         return
@@ -2785,9 +2792,9 @@ def render_transit_country_report_section(routing_df, prefix):
             key=f"{prefix}_sel_tc_report",
         )
 
-    matched_dests_df = transit_only[transit_only["Transit Country"].astype(str).str.strip() == sel_tc_report].sort_values("Destination").reset_index(drop=True)
-    closed_cnt = len(matched_dests_df[matched_dests_df["Transit Type"] == "Closed Transit"])
-    open_cnt = len(matched_dests_df[matched_dests_df["Transit Type"] == "Open Transit"])
+    matched_dests_df = transit_only[transit_only["_tc_clean"].str.upper() == str(sel_tc_report).strip().upper()].sort_values("Destination").reset_index(drop=True)
+    closed_cnt = int((matched_dests_df["_tt_clean"] == "Closed Transit").sum())
+    open_cnt = int((matched_dests_df["_tt_clean"] == "Open Transit").sum())
 
     with tc_col2:
         st.metric(f"Destinations via {sel_tc_report}", f"{len(matched_dests_df)}")

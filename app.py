@@ -3191,6 +3191,14 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
         raw_tc = str(row.get("Transit Country", "") or "").strip()
         raw_tt = str(row.get("Transit Type", "") or "").strip()
         raw_st = str(row.get("Suspension Type", "") or "").strip()
+        if raw_dmode.lower() == "nan":
+            raw_dmode = ""
+        if raw_tc.lower() == "nan":
+            raw_tc = ""
+        if raw_tt.lower() == "nan":
+            raw_tt = ""
+        if raw_st.lower() == "nan":
+            raw_st = ""
 
         if raw_ctype.lower().startswith("susp") or (raw_st in ["Temporary Suspension", "No Service Available"] and not raw_ctype.lower().startswith("direct")):
             ctype = "Suspended"
@@ -5290,6 +5298,7 @@ if is_sup:
             updated_routing.loc[mask, "Remarks"] = route_remarks
             save_routing_data(updated_routing)
             st.cache_data.clear()
+            st.session_state.pop("sup_bulk_route_editor", None)
             st.session_state["fpo_routing_export_ready"] = False
             st.session_state["sup_routing_export_ready"] = False
 
@@ -5351,6 +5360,7 @@ if is_sup:
                         )
                         save_routing_data(new_routing_df)
                         st.cache_data.clear()
+                        st.session_state.pop("sup_bulk_route_editor", None)
                         st.session_state["fpo_routing_export_ready"] = False
                         st.session_state["sup_routing_export_ready"] = False
                         if changed_dests:

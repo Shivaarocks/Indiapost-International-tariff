@@ -3474,6 +3474,30 @@ IPGX_FLAT_30 = {"USA": 540, "UK": 462, "GERMANY": 462, "FRANCE": 462, "CANADA": 
 IPGX_ALIASES = {"UNITED ARAB EMIRATES": "UAE", "UAE": "UAE", "UNITED STATES OF AMERICA": "USA", "UNITED STATES": "USA", "USA": "USA", "UNITED KINGDOM": "UK", "GREAT BRITAIN": "UK", "UK": "UK", "SINGAPORE": "SINGAPORE", "JAPAN": "JAPAN", "AUSTRALIA": "AUSTRALIA", "NEW ZEALAND": "NEW ZEALAND", "FRANCE": "FRANCE", "GERMANY": "GERMANY", "CANADA": "CANADA", "BRAZIL": "BRAZIL", "SOUTH AFRICA": "SOUTH AFRICA"}
 
 
+
+def calc_registered_letter(country_name, weight_gms, reg_first_gst=140.0, reg_addl_gst=65.0, reg_slab_g=20, reg_max_kg=2.0):
+    """
+    Calculates Registered Letter postage (inclusive of 18% GST).
+    Uses initial slab (`reg_first_gst` for first `reg_slab_g` grams, or 20g default) +
+    additional slabs (`reg_addl_gst` per `reg_slab_g` grams above initial slab) up to `reg_max_kg` (default 2 Kg).
+    """
+    mkg = float(reg_max_kg or 0.0)
+    f_gst = float(reg_first_gst or 0.0)
+    a_gst = float(reg_addl_gst or 0.0)
+    s_g = max(1, int(reg_slab_g or 20))
+
+    if mkg <= 0:
+        return ("Available", "No Tariff Defined", "No Tariff Defined", "—")
+    if weight_gms > int(round(mkg * 1000)):
+        return ("Available", f"Exceeds Max ({mkg:g} Kg)", "Exceeds Max Weight", f"{mkg:g} Kg")
+    if weight_gms <= s_g:
+        amt = round(f_gst, 2)
+    else:
+        addl_slabs = math.ceil((weight_gms - s_g) / s_g)
+        amt = round(f_gst + addl_slabs * a_gst, 2)
+    return ("Available", "Within Limit", f"₹ {amt:,.2f}", f"{mkg:g} Kg")
+
+
 def calc_ipgx(country_name, weight_gms, fuel_pct):
     cleaned = str(country_name).strip().upper()
     key = IPGX_ALIASES.get(cleaned) or next((v for k, v in IPGX_ALIASES.items() if k in cleaned), None)
@@ -3524,6 +3548,10 @@ def _compute_postage_rows_for_weight(country_name, wg_val, services_list, act_de
         cdel = not act_delays_df[act_delays_df["Affected Product / Category ▼"].isin(["All Categories", s["name"]])].empty
         if not active:
             st_t, dl_t, wt_t, pg_t = "Not Available / Suspended", "—", "Service Inactive", "Service Unavailable"
+        elif s["name"] == "Registered Letter":
+            _, wt_t, pg_t, _ = calc_registered_letter(country_name, wg_val, s["base"], s["addl"], s["slab_g"], mkg)
+            st_t = "Available"
+            dl_t = "⚠️ Delay in Delivery" if cdel else "On Time Delivery"
         elif mkg == 0:
             st_t, dl_t, wt_t, pg_t = "Available", ("⚠️ Delay in Delivery" if cdel else "On Time Delivery"), "No Tariff Defined", "No Tariff Defined"
         elif wg_val > int(mkg * 1000):
@@ -3615,10 +3643,15 @@ def build_all_destinations_whatsapp_message(all_dest_list, tariff_master_df, df_
         parts = []
         for s in svcs_d:
             mkg = float(s["max_kg"] or 0)
-            if str(s["avail"]).strip() == "Yes" and mkg > 0 and wt_gms <= int(mkg * 1000):
-                slabs = max(1, math.ceil(wt_gms / s["slab_g"]))
-                amt = round(float(s["base"]) + (slabs - 1) * float(s["addl"]), 2)
-                parts.append(f"{s['name']}: ₹{amt:,.2f}")
+            if str(s["avail"]).strip() == "Yes" and mkg > 0:
+                if s["name"] == "Reg. Letter":
+                    _, rl_wt_chk, rl_pg_str, _ = calc_registered_letter(d_name, wt_gms, s["base"], s["addl"], s["slab_g"], mkg)
+                    if rl_pg_str.startswith("₹"):
+                        parts.append(f"{s['name']}: {rl_pg_str}")
+                elif wt_gms <= int(mkg * 1000):
+                    slabs = max(1, math.ceil(wt_gms / s["slab_g"]))
+                    amt = round(float(s["base"]) + (slabs - 1) * float(s["addl"]), 2)
+                    parts.append(f"{s['name']}: ₹{amt:,.2f}")
         icov_d, _, _, _, _, ifinal_d = calc_ipgx(d_name, wt_gms, fuel_pct_val)
         if icov_d and ifinal_d.startswith("₹"):
             parts.append(f"IPGX: {ifinal_d} (Fuel {fuel_pct_val:.1f}%)")
@@ -4330,6 +4363,10 @@ with tab_calc:
         cdel = not act_delays[act_delays["Affected Product / Category ▼"].isin(["All Categories", s["name"]])].empty
         if not active:
             st_t, dl_t, wt_t, pg_t = "Not Available / Suspended", "—", "Service Inactive", "Service Unavailable"
+        elif s["name"] == "Registered Letter":
+            _, wt_t, pg_t, _ = calc_registered_letter(sel_country, wt_gms, s["base"], s["addl"], s["slab_g"], mkg)
+            st_t = "Available"
+            dl_t = "⚠️ Delay in Delivery" if cdel else "On Time Delivery"
         elif mkg == 0:
             st_t, dl_t, wt_t, pg_t = "Available", ("⚠️ Delay in Delivery" if cdel else "On Time Delivery"), "No Tariff Defined", "No Tariff Defined"
         elif wt_gms > int(mkg * 1000):
@@ -4391,7 +4428,7 @@ with tab_calc:
         st.caption(f"Marketing Executive View • All postage rates are inclusive of 18% GST • IPGX Fuel Surcharge: {fuel_pct:.1f}%.")
     else:
         export_tariff_df = full_df
-        export_comp_df = None
+        export_comp_df = extra_slabs_df
         st.dataframe(full_df, use_container_width=True, hide_index=True)
         st.markdown(f"#### ➕ Additional Weight Slabs for {sel_country} ({', '.join(f'{x} g' for x in extra_slabs_g)})")
         st.dataframe(extra_slabs_df, use_container_width=True, hide_index=True)

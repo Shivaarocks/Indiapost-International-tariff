@@ -4694,8 +4694,12 @@ with tab_calc:
         else:
             st.caption("Enable `reportlab` for PDF file share.")
 
-    if not is_cust:
-        render_all_categories_tariff_export_bar(df_countries, df_avail, fuel_pct, key_prefix="calc_tab")
+    render_all_categories_tariff_export_bar(
+        df_countries,
+        df_avail,
+        fuel_pct,
+        key_prefix="calc_tab_me" if is_cust else "calc_tab",
+    )
 
 cat_opts = ["All Categories", "EMS Speed Post — Documents", "EMS Speed Post — Merchandise", "International Air Parcel", "International Tracked Packet (ITPS)", "India Post Global Express (IPGX)"]
 

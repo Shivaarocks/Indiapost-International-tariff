@@ -3518,16 +3518,22 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
         )
         selected_type = st.selectbox("Select User Type", ["Marketing Executive", "Booking Counter PA", "FPO User", "Super user"])
         if selected_type == "Marketing Executive":
-            st.info("Marketing Executive tariff lookup mode — enter your Name for WhatsApp tariff sharing (Designation: Marketing Executive).")
+            st.info("Marketing Executive tariff lookup mode — enter your Name and Designation for quote sharing.")
             me_name_inp = st.text_input(
                 "Marketing Executive Name",
                 value=st.session_state.get("me_name", ""),
                 placeholder="e.g., R. Karthik",
                 key="login_me_name",
             )
+            me_desg_inp = st.text_input(
+                "Designation",
+                value=st.session_state.get("me_designation", "Marketing Executive"),
+                placeholder="e.g., Marketing Executive / Nodal Officer",
+                key="login_me_designation",
+            )
             if st.button("Enter Marketing Executive Portal →", use_container_width=True):
                 st.session_state.me_name = me_name_inp.strip()
-                st.session_state.me_designation = "Marketing Executive"
+                st.session_state.me_designation = me_desg_inp.strip() or "Marketing Executive"
                 st.session_state.authenticated_role = "Marketing Executive"
                 st.session_state.last_alerted_country = None
                 st.rerun()
@@ -4131,10 +4137,41 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
              f"All tariffs inclusive of 18% GST{shared_clause} &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}"
     )
 
+    sender_banner_items = []
+    if str(shared_by_name or "").strip():
+        sender_banner_items.append(f"SHARED BY: {str(shared_by_name).strip().upper()}")
+    if str(shared_by_desg or "").strip():
+        sender_banner_items.append(f"DESIGNATION: {str(shared_by_desg).strip().upper()}")
+
+    sender_style = ParagraphStyle(
+        "IPSender",
+        parent=styles["Normal"],
+        fontSize=11.5,
+        leading=14.5,
+        textColor=colors.HexColor("#8B0000"),
+        fontName="Helvetica-Bold",
+        spaceAfter=6,
+    )
+
     story = [
         Paragraph(f"INDIA POST — International Mails Tariff Schedule ({scope_label})", title_style),
         Paragraph(sub_line, sub_style),
     ]
+    if sender_banner_items:
+        sender_tbl = Table(
+            [[Paragraph(" &nbsp;&nbsp;|&nbsp;&nbsp; ".join(sender_banner_items), sender_style)]],
+            colWidths=[landscape(A4)[0] - 28],
+        )
+        sender_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF5CC")),
+            ("BOX", (0, 0), (-1, -1), 1.2, colors.HexColor("#CE2029")),
+            ("LINELEFT", (0, 0), (0, -1), 5, colors.HexColor("#CE2029")),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ]))
+        story.append(sender_tbl)
+        story.append(Spacer(1, 6))
 
     avail_w = landscape(A4)[0] - 28
 
@@ -4608,7 +4645,7 @@ with tab_calc:
     st.subheader("Calculated Postage & Service Status")
     full_df = pd.DataFrame(results)
     me_name_cur = st.session_state.get("me_name", "").strip() if is_cust else ""
-    me_desg_cur = "Marketing Executive" if is_cust else ""
+    me_desg_cur = (st.session_state.get("me_designation", "Marketing Executive") or "Marketing Executive").strip() if is_cust else ""
 
     comp_chart_df = build_comparison(sel_country, services, fuel_pct)
 
@@ -4704,9 +4741,13 @@ with tab_calc:
             ).strip()
             me_name_cur = st.session_state.me_name
         with me_c2:
-            st.session_state.me_designation = "Marketing Executive"
-            me_desg_cur = "Marketing Executive"
-            st.text_input("Designation", value="Marketing Executive", disabled=True, key="calc_me_desg_fixed")
+            st.session_state.me_designation = st.text_input(
+                "Designation",
+                value=st.session_state.get("me_designation", "Marketing Executive"),
+                placeholder="e.g., Marketing Executive",
+                key="calc_me_desg_inp",
+            ).strip() or "Marketing Executive"
+            me_desg_cur = st.session_state.me_designation
 
     wa_col1, wa_col2, wa_col3, wa_col4 = st.columns([1.3, 1.2, 1.2, 1.2])
     with wa_col1:
@@ -4732,11 +4773,11 @@ with tab_calc:
         wa_text = wa_text + "\n" + "\n".join(extra_lines)
 
     if is_cust:
-        sender_bits = []
+        sender_lines = ["----------------------------------------"]
         if me_name_cur:
-            sender_bits.append(f"*Shared By:* {me_name_cur}")
-        sender_bits.append("*Designation:* Marketing Executive")
-        wa_text = wa_text + "\n" + " | ".join(sender_bits)
+            sender_lines.append(f"*SHARED BY: {me_name_cur.upper()}*")
+        sender_lines.append(f"*DESIGNATION: {me_desg_cur.upper()}*")
+        wa_text = wa_text + "\n" + "\n".join(sender_lines)
 
     encoded_wa_text = urllib.parse.quote(wa_text)
     digits_only = "".join(ch for ch in cust_mobile if ch.isdigit())

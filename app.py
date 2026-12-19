@@ -5,6 +5,8 @@ import json
 import math
 import os
 import re
+import hashlib
+import secrets
 import sqlite3
 import urllib.parse
 import openpyxl
@@ -289,6 +291,28 @@ def get_me_db_conn():
     return conn
 
 
+def hash_me_password(plain_pwd):
+    pwd_str = str(plain_pwd or "")
+    if not pwd_str:
+        return ""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", pwd_str.encode("utf-8"), salt.encode("utf-8"), 120000).hex()
+    return f"pbkdf2_sha256${salt}${digest}"
+
+
+def verify_me_password(plain_pwd, stored_hash):
+    pwd_str = str(plain_pwd or "")
+    sh = str(stored_hash or "").strip()
+    if not pwd_str or not sh:
+        return False
+    parts = sh.split("$")
+    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
+        return False
+    _, salt, expected_hex = parts
+    actual_hex = hashlib.pbkdf2_hmac("sha256", pwd_str.encode("utf-8"), salt.encode("utf-8"), 120000).hex()
+    return secrets.compare_digest(actual_hex, expected_hex)
+
+
 def init_marketing_exec_db():
     conn = get_me_db_conn()
     try:
@@ -299,12 +323,34 @@ def init_marketing_exec_db():
                 exec_name TEXT NOT NULL UNIQUE,
                 designation TEXT NOT NULL DEFAULT 'Marketing Executive',
                 circle_office TEXT DEFAULT 'IBC, Foreign Post, Chennai',
+                password_hash TEXT DEFAULT '',
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT DEFAULT '',
                 updated_at TEXT DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_me_active ON marketing_executives(active, exec_name);
             """
+        )
+        cols_existing = [r[1] for r in conn.execute("PRAGMA table_info(marketing_executives)").fetchall()]
+        if "password_hash" not in cols_existing:
+            conn.execute("ALTER TABLE marketing_executives ADD COLUMN password_hash TEXT DEFAULT ''")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_marketing_executive_password(exec_id, plain_pwd):
+    pwd_str = str(plain_pwd or "").strip()
+    if len(pwd_str) < 4:
+        raise ValueError("Password must be at least 4 characters long.")
+    init_marketing_exec_db()
+    ts_now = get_ist_timestamp()
+    pwd_hash = hash_me_password(pwd_str)
+    conn = get_me_db_conn()
+    try:
+        conn.execute(
+            "UPDATE marketing_executives SET password_hash = ?, updated_at = ? WHERE id = ?",
+            (pwd_hash, ts_now, int(exec_id)),
         )
         conn.commit()
     finally:
@@ -318,7 +364,7 @@ def load_marketing_executives(active_only=False):
         if active_only:
             return pd.read_sql_query(
                 """
-                SELECT id, exec_name, designation, circle_office, active, created_at, updated_at
+                SELECT id, exec_name, designation, circle_office, password_hash, active, created_at, updated_at
                 FROM marketing_executives
                 WHERE active = 1
                 ORDER BY exec_name ASC
@@ -327,7 +373,7 @@ def load_marketing_executives(active_only=False):
             )
         return pd.read_sql_query(
             """
-            SELECT id, exec_name, designation, circle_office, active, created_at, updated_at
+            SELECT id, exec_name, designation, circle_office, password_hash, active, created_at, updated_at
             FROM marketing_executives
             ORDER BY active DESC, exec_name ASC
             """,
@@ -337,7 +383,7 @@ def load_marketing_executives(active_only=False):
         conn.close()
 
 
-def upsert_marketing_executive(exec_name, designation, circle_office="IBC, Foreign Post, Chennai", active=True):
+def upsert_marketing_executive(exec_name, designation, circle_office="IBC, Foreign Post, Chennai", active=True, password=None):
     clean_name = str(exec_name or "").strip()
     clean_desg = str(designation or "").strip() or "Marketing Executive"
     clean_circ = str(circle_office or "").strip() or "IBC, Foreign Post, Chennai"
@@ -346,19 +392,29 @@ def upsert_marketing_executive(exec_name, designation, circle_office="IBC, Forei
     init_marketing_exec_db()
     ts_now = get_ist_timestamp()
     act_val = 1 if active else 0
+    pwd_clean = str(password or "").strip()
+    if pwd_clean and len(pwd_clean) < 4:
+        raise ValueError("Password must be at least 4 characters long.")
     conn = get_me_db_conn()
     try:
+        existing = conn.execute(
+            "SELECT password_hash FROM marketing_executives WHERE LOWER(exec_name) = LOWER(?)",
+            (clean_name,),
+        ).fetchone()
+        existing_hash = str(existing[0] or "") if existing else ""
+        final_hash = hash_me_password(pwd_clean) if pwd_clean else existing_hash
         conn.execute(
             """
-            INSERT INTO marketing_executives (exec_name, designation, circle_office, active, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO marketing_executives (exec_name, designation, circle_office, password_hash, active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(exec_name) DO UPDATE SET
                 designation=excluded.designation,
                 circle_office=excluded.circle_office,
+                password_hash=excluded.password_hash,
                 active=excluded.active,
                 updated_at=excluded.updated_at
             """,
-            (clean_name, clean_desg, clean_circ, act_val, ts_now, ts_now),
+            (clean_name, clean_desg, clean_circ, final_hash, act_val, ts_now, ts_now),
         )
         conn.commit()
     finally:
@@ -370,6 +426,10 @@ def save_marketing_executives_bulk(df_me):
     ts_now = get_ist_timestamp()
     conn = get_me_db_conn()
     try:
+        existing_hashes = {
+            str(name).strip().lower(): str(ph or "")
+            for name, ph in conn.execute("SELECT exec_name, password_hash FROM marketing_executives").fetchall()
+        }
         conn.execute("DELETE FROM marketing_executives")
         rows = []
         seen = set()
@@ -382,12 +442,13 @@ def save_marketing_executives_bulk(df_me):
             circ = str(r.get("Office / Circle", r.get("circle_office", "IBC, Foreign Post, Chennai")) or "").strip() or "IBC, Foreign Post, Chennai"
             raw_act = r.get("Active", r.get("active", True))
             act_val = 1 if (raw_act is True or str(raw_act).strip().lower() in ("1", "true", "yes")) else 0
-            rows.append((name, desg, circ, act_val, ts_now, ts_now))
+            ph_keep = existing_hashes.get(name.lower(), "")
+            rows.append((name, desg, circ, ph_keep, act_val, ts_now, ts_now))
         if rows:
             conn.executemany(
                 """
-                INSERT INTO marketing_executives (exec_name, designation, circle_office, active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO marketing_executives (exec_name, designation, circle_office, password_hash, active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -3648,12 +3709,15 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
         if selected_type == "Marketing Executive":
             me_active_df = load_marketing_executives(active_only=True)
             me_lookup = {
-                str(r["exec_name"]).strip(): str(r["designation"]).strip()
+                str(r["exec_name"]).strip(): {
+                    "designation": str(r["designation"]).strip(),
+                    "password_hash": str(r.get("password_hash", "") or "").strip(),
+                }
                 for _, r in me_active_df.iterrows()
             }
             me_mode = st.radio(
                 "Access Mode",
-                ["Registered Marketing Executive (DB)", "Guest Login"],
+                ["Registered Marketing Executive (Password)", "Guest Login"],
                 horizontal=True,
                 key="login_me_mode",
             )
@@ -3672,15 +3736,23 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
                 else:
                     exec_names = list(me_lookup.keys())
                     sel_exec = st.selectbox("Select Registered Executive", exec_names, key="login_me_select")
-                    sel_desg = me_lookup.get(sel_exec, "Marketing Executive")
+                    sel_meta = me_lookup.get(sel_exec, {})
+                    sel_desg = sel_meta.get("designation", "Marketing Executive")
+                    sel_hash = sel_meta.get("password_hash", "")
                     st.text_input("Designation (from DB)", value=sel_desg, disabled=True, key="login_me_desg_ro")
+                    me_pwd = st.text_input("Executive Password", type="password", placeholder="Enter your password", key="login_me_pwd")
                     if st.button("Enter Marketing Executive Portal →", use_container_width=True):
-                        st.session_state.me_name = sel_exec
-                        st.session_state.me_designation = sel_desg
-                        st.session_state.me_is_guest = False
-                        st.session_state.authenticated_role = "Marketing Executive"
-                        st.session_state.last_alerted_country = None
-                        st.rerun()
+                        if not sel_hash:
+                            st.error("Password is not set for this executive. Ask the Super user to set a password in Role Management.")
+                        elif not verify_me_password(me_pwd, sel_hash):
+                            st.error("Incorrect password for this Marketing Executive.")
+                        else:
+                            st.session_state.me_name = sel_exec
+                            st.session_state.me_designation = sel_desg
+                            st.session_state.me_is_guest = False
+                            st.session_state.authenticated_role = "Marketing Executive"
+                            st.session_state.last_alerted_country = None
+                            st.rerun()
         else:
             pwd_input = st.text_input(f"Enter {selected_type} Password", type="password", placeholder="Enter password")
             if st.button(f"Login as {selected_type} →", use_container_width=True):
@@ -5780,14 +5852,21 @@ if is_sup:
             "Only active executives in this DB and Guest users can log in under Marketing Executive."
         )
         with st.form("sup_add_me_form", clear_on_submit=True):
-            mec1, mec2, mec3, mec4 = st.columns([1.8, 1.8, 1.8, 0.8])
+            mec1, mec2, mec3, mec4, mec5 = st.columns([1.6, 1.5, 1.5, 1.3, 0.7])
             new_me_name = mec1.text_input("Executive Name *", placeholder="e.g., S. Meenakshi")
             new_me_desg = mec2.text_input("Designation *", placeholder="e.g., Marketing Executive")
             new_me_circ = mec3.text_input("Office / Circle", value="IBC, Foreign Post, Chennai")
-            new_me_act = mec4.checkbox("Active", value=True)
+            new_me_pwd = mec4.text_input("Password (min 4 chars)", type="password", placeholder="Set login password")
+            new_me_act = mec5.checkbox("Active", value=True)
             if st.form_submit_button("➕ Add / Update Executive"):
                 try:
-                    upsert_marketing_executive(new_me_name, new_me_desg, new_me_circ, active=new_me_act)
+                    upsert_marketing_executive(
+                        new_me_name,
+                        new_me_desg,
+                        new_me_circ,
+                        active=new_me_act,
+                        password=new_me_pwd,
+                    )
                     st.session_state["sup_routing_confirm_msg"] = f"Saved Marketing Executive **{new_me_name.strip()}** ({new_me_desg.strip()})."
                     st.rerun()
                 except Exception as ex_me:
@@ -5800,13 +5879,14 @@ if is_sup:
                 "Executive Name": me_all_df["exec_name"],
                 "Designation": me_all_df["designation"],
                 "Office / Circle": me_all_df["circle_office"],
+                "Password Set": me_all_df["password_hash"].apply(lambda h: "Yes" if str(h or "").strip() else "Not Set"),
                 "Active": me_all_df["active"].astype(bool),
             })
             me_edited = st.data_editor(
                 me_editor_in,
                 use_container_width=True,
                 hide_index=True,
-                disabled=["ID"],
+                disabled=["ID", "Password Set"],
                 num_rows="dynamic",
                 key="sup_me_role_editor",
             )
@@ -5823,6 +5903,21 @@ if is_sup:
                     delete_marketing_executive(del_me_choices[del_me_sel])
                     st.session_state["sup_routing_confirm_msg"] = f"Deleted **{del_me_sel}** from `marketing_executives.db`."
                     st.rerun()
+
+            with st.expander("🔑 Set / Reset Executive Login Password"):
+                pwd_exec_choices = {f"{r['exec_name']} (ID {r['id']})": int(r["id"]) for _, r in me_all_df.iterrows()}
+                pc1, pc2, pc3 = st.columns([1.8, 1.8, 1.2])
+                pwd_exec_sel = pc1.selectbox("Executive", list(pwd_exec_choices.keys()), key="pwd_me_sel")
+                new_exec_pwd = pc2.text_input("New Password (min 4 chars)", type="password", key="pwd_me_inp")
+                pc3.write("")
+                pc3.write("")
+                if pc3.button("🔐 Update Password", key="pwd_me_btn", use_container_width=True):
+                    try:
+                        set_marketing_executive_password(pwd_exec_choices[pwd_exec_sel], new_exec_pwd)
+                        st.session_state["sup_routing_confirm_msg"] = f"Updated login password for **{pwd_exec_sel}**."
+                        st.rerun()
+                    except Exception as ex_p:
+                        st.error(str(ex_p))
         else:
             st.info("No Marketing Executives added yet. Add one above to enable registered executive login (Guest login remains available).")
 

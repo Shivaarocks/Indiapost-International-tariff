@@ -278,6 +278,134 @@ def derive_effective_routing_path(conn_type, direct_mode, transit_country, leg1_
     return "Via Foreign Transit Hub (LEG 1 + LEG 2)"
 
 
+
+MARKETING_EXEC_DB_FILE = "marketing_executives.db"
+
+
+def get_me_db_conn():
+    conn = sqlite3.connect(MARKETING_EXEC_DB_FILE, check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    return conn
+
+
+def init_marketing_exec_db():
+    conn = get_me_db_conn()
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS marketing_executives (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                exec_name TEXT NOT NULL UNIQUE,
+                designation TEXT NOT NULL DEFAULT 'Marketing Executive',
+                circle_office TEXT DEFAULT 'IBC, Foreign Post, Chennai',
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT DEFAULT '',
+                updated_at TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_me_active ON marketing_executives(active, exec_name);
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def load_marketing_executives(active_only=False):
+    init_marketing_exec_db()
+    conn = get_me_db_conn()
+    try:
+        if active_only:
+            return pd.read_sql_query(
+                """
+                SELECT id, exec_name, designation, circle_office, active, created_at, updated_at
+                FROM marketing_executives
+                WHERE active = 1
+                ORDER BY exec_name ASC
+                """,
+                conn,
+            )
+        return pd.read_sql_query(
+            """
+            SELECT id, exec_name, designation, circle_office, active, created_at, updated_at
+            FROM marketing_executives
+            ORDER BY active DESC, exec_name ASC
+            """,
+            conn,
+        )
+    finally:
+        conn.close()
+
+
+def upsert_marketing_executive(exec_name, designation, circle_office="IBC, Foreign Post, Chennai", active=True):
+    clean_name = str(exec_name or "").strip()
+    clean_desg = str(designation or "").strip() or "Marketing Executive"
+    clean_circ = str(circle_office or "").strip() or "IBC, Foreign Post, Chennai"
+    if not clean_name:
+        raise ValueError("Executive Name cannot be empty.")
+    init_marketing_exec_db()
+    ts_now = get_ist_timestamp()
+    act_val = 1 if active else 0
+    conn = get_me_db_conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO marketing_executives (exec_name, designation, circle_office, active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(exec_name) DO UPDATE SET
+                designation=excluded.designation,
+                circle_office=excluded.circle_office,
+                active=excluded.active,
+                updated_at=excluded.updated_at
+            """,
+            (clean_name, clean_desg, clean_circ, act_val, ts_now, ts_now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def save_marketing_executives_bulk(df_me):
+    init_marketing_exec_db()
+    ts_now = get_ist_timestamp()
+    conn = get_me_db_conn()
+    try:
+        conn.execute("DELETE FROM marketing_executives")
+        rows = []
+        seen = set()
+        for _, r in df_me.iterrows():
+            name = str(r.get("Executive Name", r.get("exec_name", "")) or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            desg = str(r.get("Designation", r.get("designation", "Marketing Executive")) or "").strip() or "Marketing Executive"
+            circ = str(r.get("Office / Circle", r.get("circle_office", "IBC, Foreign Post, Chennai")) or "").strip() or "IBC, Foreign Post, Chennai"
+            raw_act = r.get("Active", r.get("active", True))
+            act_val = 1 if (raw_act is True or str(raw_act).strip().lower() in ("1", "true", "yes")) else 0
+            rows.append((name, desg, circ, act_val, ts_now, ts_now))
+        if rows:
+            conn.executemany(
+                """
+                INSERT INTO marketing_executives (exec_name, designation, circle_office, active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_marketing_executive(exec_id):
+    init_marketing_exec_db()
+    conn = get_routing_db_conn() if False else get_me_db_conn()
+    try:
+        conn.execute("DELETE FROM marketing_executives WHERE id = ?", (int(exec_id),))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def get_routing_db_conn():
     conn = sqlite3.connect(ROUTING_DB_FILE, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL;")
@@ -3518,25 +3646,41 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
         )
         selected_type = st.selectbox("Select User Type", ["Marketing Executive", "Booking Counter PA", "FPO User", "Super user"])
         if selected_type == "Marketing Executive":
-            st.info("Marketing Executive tariff lookup mode — enter your Name and Designation for quote sharing.")
-            me_name_inp = st.text_input(
-                "Marketing Executive Name",
-                value=st.session_state.get("me_name", ""),
-                placeholder="e.g., R. Karthik",
-                key="login_me_name",
+            me_active_df = load_marketing_executives(active_only=True)
+            me_lookup = {
+                str(r["exec_name"]).strip(): str(r["designation"]).strip()
+                for _, r in me_active_df.iterrows()
+            }
+            me_mode = st.radio(
+                "Access Mode",
+                ["Registered Marketing Executive (DB)", "Guest Login"],
+                horizontal=True,
+                key="login_me_mode",
             )
-            me_desg_inp = st.text_input(
-                "Designation",
-                value=st.session_state.get("me_designation", "Marketing Executive"),
-                placeholder="e.g., Marketing Executive / Nodal Officer",
-                key="login_me_designation",
-            )
-            if st.button("Enter Marketing Executive Portal →", use_container_width=True):
-                st.session_state.me_name = me_name_inp.strip()
-                st.session_state.me_designation = me_desg_inp.strip() or "Marketing Executive"
-                st.session_state.authenticated_role = "Marketing Executive"
-                st.session_state.last_alerted_country = None
-                st.rerun()
+            if me_mode == "Guest Login":
+                st.info("Guest tariff lookup mode — read-only access with Guest sender label.")
+                if st.button("Enter as Guest →", use_container_width=True):
+                    st.session_state.me_name = "Guest"
+                    st.session_state.me_designation = "Guest"
+                    st.session_state.me_is_guest = True
+                    st.session_state.authenticated_role = "Marketing Executive"
+                    st.session_state.last_alerted_country = None
+                    st.rerun()
+            else:
+                if not me_lookup:
+                    st.warning("No active Marketing Executives found in `marketing_executives.db`. Please use Guest Login or ask Super user to add executives.")
+                else:
+                    exec_names = list(me_lookup.keys())
+                    sel_exec = st.selectbox("Select Registered Executive", exec_names, key="login_me_select")
+                    sel_desg = me_lookup.get(sel_exec, "Marketing Executive")
+                    st.text_input("Designation (from DB)", value=sel_desg, disabled=True, key="login_me_desg_ro")
+                    if st.button("Enter Marketing Executive Portal →", use_container_width=True):
+                        st.session_state.me_name = sel_exec
+                        st.session_state.me_designation = sel_desg
+                        st.session_state.me_is_guest = False
+                        st.session_state.authenticated_role = "Marketing Executive"
+                        st.session_state.last_alerted_country = None
+                        st.rerun()
         else:
             pwd_input = st.text_input(f"Enter {selected_type} Password", type="password", placeholder="Enter password")
             if st.button(f"Login as {selected_type} →", use_container_width=True):
@@ -4727,21 +4871,9 @@ with tab_calc:
     if is_cust:
         me_c1, me_c2 = st.columns(2)
         with me_c1:
-            st.session_state.me_name = st.text_input(
-                "Marketing Executive Name",
-                value=st.session_state.get("me_name", ""),
-                placeholder="Enter your name",
-                key="calc_me_name_inp",
-            ).strip()
-            me_name_cur = st.session_state.me_name
+            st.text_input("Executive / User Name", value=me_name_cur or "Guest", disabled=True, key="calc_me_name_ro")
         with me_c2:
-            st.session_state.me_designation = st.text_input(
-                "Designation",
-                value=st.session_state.get("me_designation", "Marketing Executive"),
-                placeholder="e.g., Marketing Executive",
-                key="calc_me_desg_inp",
-            ).strip() or "Marketing Executive"
-            me_desg_cur = st.session_state.me_designation
+            st.text_input("Designation", value=me_desg_cur or "Guest", disabled=True, key="calc_me_desg_ro")
 
     wa_col1, wa_col2, wa_col3, wa_col4 = st.columns([1.3, 1.2, 1.2, 1.2])
     with wa_col1:
@@ -5639,6 +5771,60 @@ if is_sup:
         st.divider()
         with open(EXCEL_FILE, "rb") as fx:
             st.download_button("📥 Download Updated Master Excel (.xlsx)", data=fx, file_name=EXCEL_FILE, mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+        st.divider()
+        st.markdown("### 7. Marketing Executive Role Management (`marketing_executives.db`)")
+        st.caption(
+            "Maintain authorized Marketing Executives (Name & Designation) in the dedicated `marketing_executives.db` database. "
+            "Only active executives in this DB and Guest users can log in under Marketing Executive."
+        )
+        with st.form("sup_add_me_form", clear_on_submit=True):
+            mec1, mec2, mec3, mec4 = st.columns([1.8, 1.8, 1.8, 0.8])
+            new_me_name = mec1.text_input("Executive Name *", placeholder="e.g., S. Meenakshi")
+            new_me_desg = mec2.text_input("Designation *", placeholder="e.g., Marketing Executive")
+            new_me_circ = mec3.text_input("Office / Circle", value="IBC, Foreign Post, Chennai")
+            new_me_act = mec4.checkbox("Active", value=True)
+            if st.form_submit_button("➕ Add / Update Executive"):
+                try:
+                    upsert_marketing_executive(new_me_name, new_me_desg, new_me_circ, active=new_me_act)
+                    st.session_state["sup_routing_confirm_msg"] = f"Saved Marketing Executive **{new_me_name.strip()}** ({new_me_desg.strip()})."
+                    st.rerun()
+                except Exception as ex_me:
+                    st.error(str(ex_me))
+
+        me_all_df = load_marketing_executives(active_only=False)
+        if not me_all_df.empty:
+            me_editor_in = pd.DataFrame({
+                "ID": me_all_df["id"],
+                "Executive Name": me_all_df["exec_name"],
+                "Designation": me_all_df["designation"],
+                "Office / Circle": me_all_df["circle_office"],
+                "Active": me_all_df["active"].astype(bool),
+            })
+            me_edited = st.data_editor(
+                me_editor_in,
+                use_container_width=True,
+                hide_index=True,
+                disabled=["ID"],
+                num_rows="dynamic",
+                key="sup_me_role_editor",
+            )
+            me_b1, me_b2 = st.columns([1.4, 2.2])
+            with me_b1:
+                if st.button("💾 Save Executive Roles", key="save_me_roles_btn", use_container_width=True):
+                    save_marketing_executives_bulk(me_edited)
+                    st.session_state["sup_routing_confirm_msg"] = "Marketing Executive roles saved to `marketing_executives.db`."
+                    st.rerun()
+            with me_b2:
+                del_me_choices = {f"{r['exec_name']} (ID {r['id']})": int(r["id"]) for _, r in me_all_df.iterrows()}
+                del_me_sel = st.selectbox("Select Executive to Delete", list(del_me_choices.keys()), key="del_me_sel")
+                if st.button("🗑️ Delete Selected Executive", key="del_me_btn"):
+                    delete_marketing_executive(del_me_choices[del_me_sel])
+                    st.session_state["sup_routing_confirm_msg"] = f"Deleted **{del_me_sel}** from `marketing_executives.db`."
+                    st.rerun()
+        else:
+            st.info("No Marketing Executives added yet. Add one above to enable registered executive login (Guest login remains available).")
 
         st.divider()
         st.markdown("### 6. Upload Latest O.M. & Circular Notifications (PDF)")

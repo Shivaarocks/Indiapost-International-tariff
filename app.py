@@ -4137,41 +4137,10 @@ def generate_tariff_pdf(country_name, weight_gms, tariff_df, comp_df, generated_
              f"All tariffs inclusive of 18% GST{shared_clause} &nbsp;|&nbsp; <b>Report Generated on:</b> {generated_ts}"
     )
 
-    sender_banner_items = []
-    if str(shared_by_name or "").strip():
-        sender_banner_items.append(f"SHARED BY: {str(shared_by_name).strip().upper()}")
-    if str(shared_by_desg or "").strip():
-        sender_banner_items.append(f"DESIGNATION: {str(shared_by_desg).strip().upper()}")
-
-    sender_style = ParagraphStyle(
-        "IPSender",
-        parent=styles["Normal"],
-        fontSize=11.5,
-        leading=14.5,
-        textColor=colors.HexColor("#8B0000"),
-        fontName="Helvetica-Bold",
-        spaceAfter=6,
-    )
-
     story = [
         Paragraph(f"INDIA POST — International Mails Tariff Schedule ({scope_label})", title_style),
         Paragraph(sub_line, sub_style),
     ]
-    if sender_banner_items:
-        sender_tbl = Table(
-            [[Paragraph(" &nbsp;&nbsp;|&nbsp;&nbsp; ".join(sender_banner_items), sender_style)]],
-            colWidths=[landscape(A4)[0] - 28],
-        )
-        sender_tbl.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF5CC")),
-            ("BOX", (0, 0), (-1, -1), 1.2, colors.HexColor("#CE2029")),
-            ("LINELEFT", (0, 0), (0, -1), 5, colors.HexColor("#CE2029")),
-            ("TOPPADDING", (0, 0), (-1, -1), 5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ]))
-        story.append(sender_tbl)
-        story.append(Spacer(1, 6))
 
     avail_w = landscape(A4)[0] - 28
 

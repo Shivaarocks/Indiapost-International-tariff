@@ -284,7 +284,168 @@ def derive_effective_routing_path(conn_type, direct_mode, transit_country, leg1_
 MARKETING_EXEC_DB_FILE = "marketing_executives.db"
 
 
+
+import urllib.request
+import urllib.error
+
+class _TursoCursor:
+    def __init__(self, columns, rows):
+        self.description = [(c, None, None, None, None, None, None) for c in columns]
+        self._rows = rows
+        self._idx = 0
+
+    def fetchall(self):
+        out = list(self._rows[self._idx:])
+        self._idx = len(self._rows)
+        return out
+
+    def fetchone(self):
+        if self._idx >= len(self._rows):
+            return None
+        row = self._rows[self._idx]
+        self._idx += 1
+        return row
+
+
+class TursoHttpConnection:
+    """Lightweight DB-API compatible wrapper over Turso/libSQL HTTP pipeline API."""
+    def __init__(self, url, auth_token):
+        clean_url = str(url or "").strip().rstrip("/")
+        if clean_url.startswith("libsql://"):
+            clean_url = "https://" + clean_url[len("libsql://"):]
+        if not clean_url.endswith("/v2/pipeline"):
+            clean_url = clean_url + "/v2/pipeline"
+        self.url = clean_url
+        self.auth_token = str(auth_token or "").strip()
+
+    @staticmethod
+    def _encode_arg(val):
+        if val is None:
+            return {"type": "null"}
+        if isinstance(val, bool):
+            return {"type": "integer", "value": str(1 if val else 0)}
+        if isinstance(val, int):
+            return {"type": "integer", "value": str(val)}
+        if isinstance(val, float):
+            return {"type": "float", "value": val}
+        return {"type": "text", "value": str(val)}
+
+    @staticmethod
+    def _decode_val(cell):
+        if not isinstance(cell, dict):
+            return cell
+        t = cell.get("type")
+        if t == "null":
+            return None
+        if t == "integer":
+            return int(cell.get("value", 0))
+        if t == "float":
+            return float(cell.get("value", 0.0))
+        return cell.get("value", "")
+
+    def _pipeline(self, requests_list):
+        payload = json.dumps({"requests": requests_list}).encode("utf-8")
+        req = urllib.request.Request(
+            self.url,
+            data=payload,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.auth_token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Turso HTTP {e.code}: {err_body}") from e
+
+        results = body.get("results", [])
+        for r in results:
+            if r.get("type") == "error":
+                raise RuntimeError(f"Turso SQL error: {r.get('error', {}).get('message', r)}")
+        return results
+
+    def execute(self, sql, params=()):
+        stmt = {"sql": sql}
+        if params:
+            stmt["args"] = [self._encode_arg(p) for p in params]
+        results = self._pipeline([
+            {"type": "execute", "stmt": stmt},
+            {"type": "close"},
+        ])
+        res = results[0].get("response", {}).get("result", {})
+        cols = [c.get("name", "") for c in res.get("cols", [])]
+        rows = [tuple(self._decode_val(cell) for cell in r) for r in res.get("rows", [])]
+        return _TursoCursor(cols, rows)
+
+    def executemany(self, sql, seq_of_params):
+        reqs = []
+        for params in seq_of_params:
+            stmt = {"sql": sql}
+            if params:
+                stmt["args"] = [self._encode_arg(p) for p in params]
+            reqs.append({"type": "execute", "stmt": stmt})
+        if not reqs:
+            return
+        reqs.append({"type": "close"})
+        # Chunk to keep pipeline payloads safe
+        chunk_size = 200
+        for i in range(0, len(reqs) - 1, chunk_size):
+            batch = reqs[i:i + chunk_size] + [{"type": "close"}]
+            self._pipeline(batch)
+
+    def executescript(self, script_sql):
+        statements = [s.strip() for s in str(script_sql or "").split(";") if s.strip()]
+        if not statements:
+            return
+        reqs = [{"type": "execute", "stmt": {"sql": s}} for s in statements] + [{"type": "close"}]
+        self._pipeline(reqs)
+
+    def commit(self):
+        return None
+
+    def close(self):
+        return None
+
+
+def _get_turso_creds_status(prefix):
+    url = str(get_secret(f"{prefix}_DATABASE_URL", "") or get_secret("TURSO_DATABASE_URL", "") or "").strip()
+    token = str(get_secret(f"{prefix}_AUTH_TOKEN", "") or get_secret("TURSO_AUTH_TOKEN", "") or "").strip()
+    if url and token:
+        return url, token, "Turso (libsql)", None
+    if url and not token:
+        return None, None, "Local SQLite (fallback)", f"{prefix}/TURSO_AUTH_TOKEN missing; falling back to local SQLite."
+    if token and not url:
+        return None, None, "Local SQLite (fallback)", f"{prefix}/TURSO_DATABASE_URL missing; falling back to local SQLite."
+    return None, None, "Local SQLite (fallback)", None
+
+
+def _get_turso_creds(prefix):
+    url, token, _, _ = _get_turso_creds_status(prefix)
+    return url, token
+
+
+def get_db_backend_summary():
+    rt_url, rt_tok, rt_mode, rt_warn = _get_turso_creds_status("TURSO_ROUTING")
+    me_url, me_tok, me_mode, me_warn = _get_turso_creds_status("TURSO_ME")
+    rt_host = rt_url.split("/")[2] if rt_url and "://" in rt_url else "local"
+    me_host = me_url.split("/")[2] if me_url and "://" in me_url else "local"
+    return {
+        "routing_mode": rt_mode,
+        "routing_host": rt_host,
+        "routing_warn": rt_warn,
+        "me_mode": me_mode,
+        "me_host": me_host,
+        "me_warn": me_warn,
+    }
+
+
 def get_me_db_conn():
+    t_url, t_tok = _get_turso_creds("TURSO_ME")
+    if t_url and t_tok:
+        return TursoHttpConnection(t_url, t_tok)
     conn = sqlite3.connect(MARKETING_EXEC_DB_FILE, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
@@ -468,6 +629,9 @@ def delete_marketing_executive(exec_id):
 
 
 def get_routing_db_conn():
+    t_url, t_tok = _get_turso_creds("TURSO_ROUTING")
+    if t_url and t_tok:
+        return TursoHttpConnection(t_url, t_tok)
     conn = sqlite3.connect(ROUTING_DB_FILE, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
@@ -5269,6 +5433,14 @@ if is_fpo:
 if is_sup:
     with tab_admin:
         st.subheader("Super user Operational Controls")
+        _db_info = get_db_backend_summary()
+        st.caption(
+            f"🗄️ **DB Backend:** Routing → `{_db_info['routing_mode']}` (`{_db_info['routing_host']}`) | "
+            f"Marketing Executives → `{_db_info['me_mode']}` (`{_db_info['me_host']}`)"
+        )
+        for _w in (_db_info["routing_warn"], _db_info["me_warn"]):
+            if _w:
+                st.warning(f"⚠️ {_w}")
         if st.session_state.get("sup_routing_confirm_msg"):
             st.success(st.session_state["sup_routing_confirm_msg"], icon="✅")
             st.toast(st.session_state["sup_routing_confirm_msg"], icon="✅")

@@ -434,12 +434,21 @@ def sb_upsert(table, rows, on_conflict):
     url, key, _ = _supabase_config()
     if not url or not rows:
         return
+    conflict_cols = [c.strip() for c in str(on_conflict or "").split(",") if c.strip()]
+    if conflict_cols:
+        deduped = {}
+        for r in rows:
+            k = tuple(str(r.get(c, "")).strip() for c in conflict_cols)
+            deduped[k] = r
+        rows_clean = list(deduped.values())
+    else:
+        rows_clean = list(rows)
     q = urllib.parse.urlencode({"on_conflict": on_conflict})
     endpoint = f"{url}/rest/v1/{table}?{q}"
     # Chunk large payloads (e.g. category_tariff_master)
     chunk_size = 200
-    for i in range(0, len(rows), chunk_size):
-        payload = json.dumps(rows[i:i + chunk_size]).encode("utf-8")
+    for i in range(0, len(rows_clean), chunk_size):
+        payload = json.dumps(rows_clean[i:i + chunk_size]).encode("utf-8")
         req = urllib.request.Request(
             endpoint,
             data=payload,
@@ -451,7 +460,7 @@ def sb_upsert(table, rows, on_conflict):
                 resp.read()
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Supabase UPSERT {table} HTTP {e.code}: {err_body}") from e
+            raise RuntimeError(f"Supabase UPSERT {table} (on_conflict={on_conflict}, rows={len(rows_clean)}) HTTP {e.code}: {err_body}") from e
 
 
 def sb_update(table, filter_query, values_dict):
@@ -1553,7 +1562,11 @@ def sync_and_load_tariff_master(excel_path, df_countries, df_avail, all_dests):
                         "updated_at": ts_now,
                     })
         if to_insert_sb:
-            sb_upsert("category_tariff_master", to_insert_sb, on_conflict="destination,category_key")
+            dedup_map = {}
+            for row_d in to_insert_sb:
+                k = (str(row_d.get("destination", "")).strip(), str(row_d.get("category_key", "")).strip())
+                dedup_map[k] = row_d
+            sb_upsert("category_tariff_master", list(dedup_map.values()), on_conflict="destination,category_key")
         out_rows = []
         for dest in all_dests:
             ed = db_map[(dest, "ems_doc")]

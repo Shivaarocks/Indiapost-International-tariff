@@ -1491,6 +1491,86 @@ def sync_and_load_tariff_master(excel_path, df_countries, df_avail, all_dests):
     for _, r in df_avail.iterrows():
         av_map[str(r["Country / Destination"]).strip()] = r
 
+    if _supabase_enabled():
+        existing_rows_sb = sb_select("category_tariff_master", "select=destination,category_key,available,first_slab_gst,addl_slab_gst,slab_grams,max_weight_kg") or []
+        db_map = {
+            (str(r.get("destination", "")).strip(), str(r.get("category_key", "")).strip()): (
+                str(r.get("available", "Yes")),
+                float(r.get("first_slab_gst") or 0),
+                float(r.get("addl_slab_gst") or 0),
+                int(r.get("slab_grams") or 250),
+                float(r.get("max_weight_kg") or 0),
+            )
+            for r in existing_rows_sb
+        }
+        ts_now = get_ist_timestamp()
+        to_insert_sb = []
+        for dest in all_dests:
+            cr = lk_map.get(dest)
+            ar = av_map.get(dest)
+            defaults = {
+                "ems_doc": (
+                    str(ar.iloc[2]).strip() if ar is not None else "Yes",
+                    float(cr["EMS_Doc_First250_GST"]) if cr is not None and pd.notna(cr["EMS_Doc_First250_GST"]) else 1200.0,
+                    float(cr["EMS_Doc_Add250_GST"]) if cr is not None and pd.notna(cr["EMS_Doc_Add250_GST"]) else 350.0,
+                    250,
+                    float(cr["EMS_Doc_MaxKg"]) if cr is not None and pd.notna(cr["EMS_Doc_MaxKg"]) else 35.0,
+                ),
+                "ems_mer": (
+                    str(ar.iloc[4]).strip() if ar is not None else "Yes",
+                    float(cr["EMS_Mer_First250_GST"]) if cr is not None and pd.notna(cr["EMS_Mer_First250_GST"]) else 1450.0,
+                    float(cr["EMS_Mer_Add250_GST"]) if cr is not None and pd.notna(cr["EMS_Mer_Add250_GST"]) else 420.0,
+                    250,
+                    float(cr["EMS_Mer_MaxKg"]) if cr is not None and pd.notna(cr["EMS_Mer_MaxKg"]) else 35.0,
+                ),
+                "air_parcel": (
+                    str(ar.iloc[6]).strip() if ar is not None else "Yes",
+                    float(cr["AP_First250_GST"]) if cr is not None and pd.notna(cr["AP_First250_GST"]) else 850.0,
+                    float(cr["AP_Add250_GST"]) if cr is not None and pd.notna(cr["AP_Add250_GST"]) else 280.0,
+                    250,
+                    float(cr["AP_MaxKg"]) if cr is not None and pd.notna(cr["AP_MaxKg"]) else 20.0,
+                ),
+                "itps": (
+                    str(ar.iloc[8]).strip() if ar is not None else "Yes",
+                    float(cr["ITPS_First50_GST"]) if cr is not None and pd.notna(cr["ITPS_First50_GST"]) else 220.0,
+                    float(cr["ITPS_Add50_GST"]) if cr is not None and pd.notna(cr["ITPS_Add50_GST"]) else 85.0,
+                    50,
+                    float(cr["ITPS_MaxKg"]) if cr is not None and pd.notna(cr["ITPS_MaxKg"]) else 2.0,
+                ),
+                "reg_letter": ("Yes", 140.0, 65.0, 20, 2.0),
+            }
+            for c_key, d_tup in defaults.items():
+                if (dest, c_key) not in db_map:
+                    db_map[(dest, c_key)] = d_tup
+                    to_insert_sb.append({
+                        "destination": dest,
+                        "category_key": c_key,
+                        "available": d_tup[0],
+                        "first_slab_gst": d_tup[1],
+                        "addl_slab_gst": d_tup[2],
+                        "slab_grams": d_tup[3],
+                        "max_weight_kg": d_tup[4],
+                        "updated_at": ts_now,
+                    })
+        if to_insert_sb:
+            sb_upsert("category_tariff_master", to_insert_sb, on_conflict="destination,category_key")
+        out_rows = []
+        for dest in all_dests:
+            ed = db_map[(dest, "ems_doc")]
+            em = db_map[(dest, "ems_mer")]
+            ap = db_map[(dest, "air_parcel")]
+            it = db_map[(dest, "itps")]
+            rl = db_map[(dest, "reg_letter")]
+            out_rows.append({
+                "Destination": dest,
+                "EMS_Doc_Avail": ed[0], "EMS_Doc_First": ed[1], "EMS_Doc_Add": ed[2], "EMS_Doc_MaxKg": ed[4],
+                "EMS_Mer_Avail": em[0], "EMS_Mer_First": em[1], "EMS_Mer_Add": em[2], "EMS_Mer_MaxKg": em[4],
+                "AP_Avail": ap[0], "AP_First": ap[1], "AP_Add": ap[2], "AP_MaxKg": ap[4],
+                "ITPS_Avail": it[0], "ITPS_First": it[1], "ITPS_Add": it[2], "ITPS_MaxKg": it[4],
+                "RegLetter_Avail": rl[0], "RegLetter_First": rl[1], "RegLetter_Add": rl[2], "RegLetter_SlabG": rl[3], "RegLetter_MaxKg": rl[4],
+            })
+        return pd.DataFrame(out_rows)
+
     conn = get_routing_db_conn()
     try:
         existing_rows = conn.execute(
@@ -1581,77 +1661,103 @@ def sync_and_load_tariff_master(excel_path, df_countries, df_avail, all_dests):
 def save_category_tariff_dataframe(df_in, excel_path=None):
     """Persists updated tariff slabs & max weight slabs across all categories into SQLite (and syncs Excel if provided)."""
     ts_now = get_ist_timestamp()
-    conn = get_routing_db_conn()
-    try:
-        upsert_rows = []
+    if _supabase_enabled():
+        upsert_dicts = []
         for _, r in df_in.iterrows():
             dest = str(r.get("Destination", "") or "").strip()
             if not dest:
                 continue
-            upsert_rows.append((
-                dest, "ems_doc",
-                str(r.get("EMS_Doc_Avail", "Yes")).strip() or "Yes",
-                float(r.get("EMS_Doc_First", 1200.0) or 0.0),
-                float(r.get("EMS_Doc_Add", 350.0) or 0.0),
-                250,
-                float(r.get("EMS_Doc_MaxKg", 35.0) or 0.0),
-                ts_now,
-            ))
-            upsert_rows.append((
-                dest, "ems_mer",
-                str(r.get("EMS_Mer_Avail", "Yes")).strip() or "Yes",
-                float(r.get("EMS_Mer_First", 1450.0) or 0.0),
-                float(r.get("EMS_Mer_Add", 420.0) or 0.0),
-                250,
-                float(r.get("EMS_Mer_MaxKg", 35.0) or 0.0),
-                ts_now,
-            ))
-            upsert_rows.append((
-                dest, "air_parcel",
-                str(r.get("AP_Avail", "Yes")).strip() or "Yes",
-                float(r.get("AP_First", 850.0) or 0.0),
-                float(r.get("AP_Add", 280.0) or 0.0),
-                250,
-                float(r.get("AP_MaxKg", 20.0) or 0.0),
-                ts_now,
-            ))
-            upsert_rows.append((
-                dest, "itps",
-                str(r.get("ITPS_Avail", "Yes")).strip() or "Yes",
-                float(r.get("ITPS_First", 220.0) or 0.0),
-                float(r.get("ITPS_Add", 85.0) or 0.0),
-                50,
-                float(r.get("ITPS_MaxKg", 2.0) or 0.0),
-                ts_now,
-            ))
-            upsert_rows.append((
-                dest, "reg_letter",
-                str(r.get("RegLetter_Avail", "Yes")).strip() or "Yes",
-                float(r.get("RegLetter_First", 140.0) or 0.0),
-                float(r.get("RegLetter_Add", 65.0) or 0.0),
-                int(r.get("RegLetter_SlabG", 20) or 20),
-                float(r.get("RegLetter_MaxKg", 2.0) or 0.0),
-                ts_now,
-            ))
+            for c_key, av_k, f_k, a_k, sg_v, m_k in [
+                ("ems_doc", "EMS_Doc_Avail", "EMS_Doc_First", "EMS_Doc_Add", 250, "EMS_Doc_MaxKg"),
+                ("ems_mer", "EMS_Mer_Avail", "EMS_Mer_First", "EMS_Mer_Add", 250, "EMS_Mer_MaxKg"),
+                ("air_parcel", "AP_Avail", "AP_First", "AP_Add", 250, "AP_MaxKg"),
+                ("itps", "ITPS_Avail", "ITPS_First", "ITPS_Add", 50, "ITPS_MaxKg"),
+                ("reg_letter", "RegLetter_Avail", "RegLetter_First", "RegLetter_Add", int(r.get("RegLetter_SlabG", 20) or 20), "RegLetter_MaxKg"),
+            ]:
+                upsert_dicts.append({
+                    "destination": dest,
+                    "category_key": c_key,
+                    "available": str(r.get(av_k, "Yes")).strip() or "Yes",
+                    "first_slab_gst": float(r.get(f_k, 0.0) or 0.0),
+                    "addl_slab_gst": float(r.get(a_k, 0.0) or 0.0),
+                    "slab_grams": sg_v,
+                    "max_weight_kg": float(r.get(m_k, 0.0) or 0.0),
+                    "updated_at": ts_now,
+                })
+        if upsert_dicts:
+            sb_upsert("category_tariff_master", upsert_dicts, on_conflict="destination,category_key")
+    else:
+        conn = get_routing_db_conn()
+        try:
+            upsert_rows = []
+            for _, r in df_in.iterrows():
+                dest = str(r.get("Destination", "") or "").strip()
+                if not dest:
+                    continue
+                upsert_rows.append((
+                    dest, "ems_doc",
+                    str(r.get("EMS_Doc_Avail", "Yes")).strip() or "Yes",
+                    float(r.get("EMS_Doc_First", 1200.0) or 0.0),
+                    float(r.get("EMS_Doc_Add", 350.0) or 0.0),
+                    250,
+                    float(r.get("EMS_Doc_MaxKg", 35.0) or 0.0),
+                    ts_now,
+                ))
+                upsert_rows.append((
+                    dest, "ems_mer",
+                    str(r.get("EMS_Mer_Avail", "Yes")).strip() or "Yes",
+                    float(r.get("EMS_Mer_First", 1450.0) or 0.0),
+                    float(r.get("EMS_Mer_Add", 420.0) or 0.0),
+                    250,
+                    float(r.get("EMS_Mer_MaxKg", 35.0) or 0.0),
+                    ts_now,
+                ))
+                upsert_rows.append((
+                    dest, "air_parcel",
+                    str(r.get("AP_Avail", "Yes")).strip() or "Yes",
+                    float(r.get("AP_First", 850.0) or 0.0),
+                    float(r.get("AP_Add", 280.0) or 0.0),
+                    250,
+                    float(r.get("AP_MaxKg", 20.0) or 0.0),
+                    ts_now,
+                ))
+                upsert_rows.append((
+                    dest, "itps",
+                    str(r.get("ITPS_Avail", "Yes")).strip() or "Yes",
+                    float(r.get("ITPS_First", 220.0) or 0.0),
+                    float(r.get("ITPS_Add", 85.0) or 0.0),
+                    50,
+                    float(r.get("ITPS_MaxKg", 2.0) or 0.0),
+                    ts_now,
+                ))
+                upsert_rows.append((
+                    dest, "reg_letter",
+                    str(r.get("RegLetter_Avail", "Yes")).strip() or "Yes",
+                    float(r.get("RegLetter_First", 140.0) or 0.0),
+                    float(r.get("RegLetter_Add", 65.0) or 0.0),
+                    int(r.get("RegLetter_SlabG", 20) or 20),
+                    float(r.get("RegLetter_MaxKg", 2.0) or 0.0),
+                    ts_now,
+                ))
 
-        conn.executemany(
-            """
-            INSERT INTO category_tariff_master
-            (destination, category_key, available, first_slab_gst, addl_slab_gst, slab_grams, max_weight_kg, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(destination, category_key) DO UPDATE SET
-                available=excluded.available,
-                first_slab_gst=excluded.first_slab_gst,
-                addl_slab_gst=excluded.addl_slab_gst,
-                slab_grams=excluded.slab_grams,
-                max_weight_kg=excluded.max_weight_kg,
-                updated_at=excluded.updated_at
-            """,
-            upsert_rows,
-        )
-        conn.commit()
-    finally:
-        conn.close()
+            conn.executemany(
+                """
+                INSERT INTO category_tariff_master
+                (destination, category_key, available, first_slab_gst, addl_slab_gst, slab_grams, max_weight_kg, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(destination, category_key) DO UPDATE SET
+                    available=excluded.available,
+                    first_slab_gst=excluded.first_slab_gst,
+                    addl_slab_gst=excluded.addl_slab_gst,
+                    slab_grams=excluded.slab_grams,
+                    max_weight_kg=excluded.max_weight_kg,
+                    updated_at=excluded.updated_at
+                """,
+                upsert_rows,
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
     if excel_path and os.path.exists(excel_path):
         wb = openpyxl.load_workbook(excel_path)

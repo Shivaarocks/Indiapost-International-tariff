@@ -220,7 +220,22 @@ def _ensure_ipgx_fuel_table(conn):
 
 
 def get_ipgx_fuel():
-    # 1. Try persistent DB (Turso or SQLite) first
+    # 0. Try Supabase REST first
+    if _supabase_enabled():
+        try:
+            rows = sb_select("ipgx_fuel_config", "id=eq.1&select=fuel_pct")
+            if rows and rows[0].get("fuel_pct") is not None:
+                val = float(rows[0]["fuel_pct"])
+                try:
+                    with open(IPGX_CONFIG_FILE, "w", encoding="utf-8") as f:
+                        json.dump({"fuel_pct": val}, f)
+                except Exception:
+                    pass
+                return val
+            return 0.0
+        except Exception:
+            pass
+    # 1. Try local SQLite next
     try:
         conn = get_routing_db_conn()
         try:
@@ -259,7 +274,15 @@ def set_ipgx_fuel(val):
             json.dump({"fuel_pct": fval}, f)
     except Exception:
         pass
-    # Persist to DB (Turso or SQLite)
+    # Persist to Supabase REST when configured
+    if _supabase_enabled():
+        sb_upsert(
+            "ipgx_fuel_config",
+            [{"id": 1, "fuel_pct": fval, "updated_at": ts_now}],
+            on_conflict="id",
+        )
+        return
+    # Persist to local SQLite fallback
     conn = get_routing_db_conn()
     try:
         _ensure_ipgx_fuel_table(conn)
@@ -346,164 +369,201 @@ MARKETING_EXEC_DB_FILE = "marketing_executives.db"
 import urllib.request
 import urllib.error
 
-class _TursoCursor:
-    def __init__(self, columns, rows):
-        self.description = [(c, None, None, None, None, None, None) for c in columns]
-        self._rows = rows
-        self._idx = 0
 
-    def fetchall(self):
-        out = list(self._rows[self._idx:])
-        self._idx = len(self._rows)
-        return out
-
-    def fetchone(self):
-        if self._idx >= len(self._rows):
-            return None
-        row = self._rows[self._idx]
-        self._idx += 1
-        return row
+def _supabase_config():
+    url = str(get_secret("SUPABASE_URL", "") or "").strip().rstrip("/")
+    key = str(get_secret("SUPABASE_KEY", "") or "").strip()
+    bucket = str(get_secret("SUPABASE_OM_BUCKET", "om-pdfs") or "om-pdfs").strip()
+    if url and key:
+        return url, key, bucket
+    return None, None, bucket
 
 
-class TursoHttpConnection:
-    """Lightweight DB-API compatible wrapper over Turso/libSQL HTTP pipeline API."""
-    def __init__(self, url, auth_token):
-        clean_url = str(url or "").strip().rstrip("/")
-        if clean_url.startswith("libsql://"):
-            clean_url = "https://" + clean_url[len("libsql://"):]
-        if not clean_url.endswith("/v2/pipeline"):
-            clean_url = clean_url + "/v2/pipeline"
-        self.url = clean_url
-        self.auth_token = str(auth_token or "").strip()
+def _supabase_enabled():
+    url, key, _ = _supabase_config()
+    return bool(url and key)
 
-    @staticmethod
-    def _encode_arg(val):
-        if val is None:
-            return {"type": "null"}
-        if isinstance(val, bool):
-            return {"type": "integer", "value": str(1 if val else 0)}
-        if isinstance(val, int):
-            return {"type": "integer", "value": str(val)}
-        if isinstance(val, float):
-            return {"type": "float", "value": val}
-        return {"type": "text", "value": str(val)}
 
-    @staticmethod
-    def _decode_val(cell):
-        if not isinstance(cell, dict):
-            return cell
-        t = cell.get("type")
-        if t == "null":
-            return None
-        if t == "integer":
-            return int(cell.get("value", 0))
-        if t == "float":
-            return float(cell.get("value", 0.0))
-        return cell.get("value", "")
+def _sb_headers(key, prefer=None, content_type="application/json"):
+    hdrs = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+    }
+    if content_type:
+        hdrs["Content-Type"] = content_type
+    if prefer:
+        hdrs["Prefer"] = prefer
+    return hdrs
 
-    def _pipeline(self, requests_list):
-        payload = json.dumps({"requests": requests_list}).encode("utf-8")
+
+def sb_select(table, params=""):
+    url, key, _ = _supabase_config()
+    if not url:
+        return None
+    endpoint = f"{url}/rest/v1/{table}" + (f"?{params}" if params else "")
+    req = urllib.request.Request(endpoint, headers=_sb_headers(key, content_type=None), method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Supabase SELECT {table} HTTP {e.code}: {err_body}") from e
+
+
+def sb_insert(table, rows):
+    url, key, _ = _supabase_config()
+    if not url or not rows:
+        return
+    endpoint = f"{url}/rest/v1/{table}"
+    payload = json.dumps(rows).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers=_sb_headers(key, prefer="return=minimal"),
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            resp.read()
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Supabase INSERT {table} HTTP {e.code}: {err_body}") from e
+
+
+def sb_upsert(table, rows, on_conflict):
+    url, key, _ = _supabase_config()
+    if not url or not rows:
+        return
+    q = urllib.parse.urlencode({"on_conflict": on_conflict})
+    endpoint = f"{url}/rest/v1/{table}?{q}"
+    # Chunk large payloads (e.g. category_tariff_master)
+    chunk_size = 200
+    for i in range(0, len(rows), chunk_size):
+        payload = json.dumps(rows[i:i + chunk_size]).encode("utf-8")
         req = urllib.request.Request(
-            self.url,
+            endpoint,
             data=payload,
+            headers=_sb_headers(key, prefer="resolution=merge-duplicates,return=minimal"),
             method="POST",
-            headers={
-                "Authorization": f"Bearer {self.auth_token}",
-                "Content-Type": "application/json",
-            },
         )
         try:
-            with urllib.request.urlopen(req, timeout=25) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Turso HTTP {e.code}: {err_body}") from e
+            raise RuntimeError(f"Supabase UPSERT {table} HTTP {e.code}: {err_body}") from e
 
-        results = body.get("results", [])
-        for r in results:
-            if r.get("type") == "error":
-                raise RuntimeError(f"Turso SQL error: {r.get('error', {}).get('message', r)}")
-        return results
 
-    def execute(self, sql, params=()):
-        stmt = {"sql": sql}
-        if params:
-            stmt["args"] = [self._encode_arg(p) for p in params]
-        results = self._pipeline([
-            {"type": "execute", "stmt": stmt},
-            {"type": "close"},
-        ])
-        res = results[0].get("response", {}).get("result", {})
-        cols = [c.get("name", "") for c in res.get("cols", [])]
-        rows = [tuple(self._decode_val(cell) for cell in r) for r in res.get("rows", [])]
-        return _TursoCursor(cols, rows)
+def sb_update(table, filter_query, values_dict):
+    url, key, _ = _supabase_config()
+    if not url:
+        return
+    endpoint = f"{url}/rest/v1/{table}?{filter_query}"
+    payload = json.dumps(values_dict).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers=_sb_headers(key, prefer="return=minimal"),
+        method="PATCH",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            resp.read()
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Supabase UPDATE {table} HTTP {e.code}: {err_body}") from e
 
-    def executemany(self, sql, seq_of_params):
-        reqs = []
-        for params in seq_of_params:
-            stmt = {"sql": sql}
-            if params:
-                stmt["args"] = [self._encode_arg(p) for p in params]
-            reqs.append({"type": "execute", "stmt": stmt})
-        if not reqs:
-            return
-        reqs.append({"type": "close"})
-        # Chunk to keep pipeline payloads safe
-        chunk_size = 200
-        for i in range(0, len(reqs) - 1, chunk_size):
-            batch = reqs[i:i + chunk_size] + [{"type": "close"}]
-            self._pipeline(batch)
 
-    def executescript(self, script_sql):
-        statements = [s.strip() for s in str(script_sql or "").split(";") if s.strip()]
-        if not statements:
-            return
-        reqs = [{"type": "execute", "stmt": {"sql": s}} for s in statements] + [{"type": "close"}]
-        self._pipeline(reqs)
+def sb_delete(table, filter_query):
+    url, key, _ = _supabase_config()
+    if not url:
+        return
+    endpoint = f"{url}/rest/v1/{table}?{filter_query}"
+    req = urllib.request.Request(endpoint, headers=_sb_headers(key, content_type=None), method="DELETE")
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            resp.read()
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Supabase DELETE {table} HTTP {e.code}: {err_body}") from e
 
-    def commit(self):
+
+def sb_upload_pdf(object_path, pdf_bytes):
+    url, key, bucket = _supabase_config()
+    if not url:
+        return False
+    safe_path = urllib.parse.quote(object_path.lstrip("/"), safe="/")
+    endpoint = f"{url}/storage/v1/object/{bucket}/{safe_path}"
+    hdrs = _sb_headers(key, content_type="application/pdf")
+    hdrs["x-upsert"] = "true"
+    req = urllib.request.Request(endpoint, data=pdf_bytes, headers=hdrs, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            resp.read()
+        return True
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Supabase Storage UPLOAD HTTP {e.code}: {err_body}") from e
+
+
+def sb_download_pdf(object_path):
+    url, key, bucket = _supabase_config()
+    if not url or not object_path:
+        return None
+    safe_path = urllib.parse.quote(object_path.lstrip("/"), safe="/")
+    endpoint = f"{url}/storage/v1/object/{bucket}/{safe_path}"
+    req = urllib.request.Request(endpoint, headers=_sb_headers(key, content_type=None), method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.read()
+    except urllib.error.HTTPError:
         return None
 
-    def close(self):
-        return None
 
-
-def _get_turso_creds_status(prefix):
-    url = str(get_secret(f"{prefix}_DATABASE_URL", "") or get_secret("TURSO_DATABASE_URL", "") or "").strip()
-    token = str(get_secret(f"{prefix}_AUTH_TOKEN", "") or get_secret("TURSO_AUTH_TOKEN", "") or "").strip()
-    if url and token:
-        return url, token, "Turso (libsql)", None
-    if url and not token:
-        return None, None, "Local SQLite (fallback)", f"{prefix}/TURSO_AUTH_TOKEN missing; falling back to local SQLite."
-    if token and not url:
-        return None, None, "Local SQLite (fallback)", f"{prefix}/TURSO_DATABASE_URL missing; falling back to local SQLite."
-    return None, None, "Local SQLite (fallback)", None
-
-
-def _get_turso_creds(prefix):
-    url, token, _, _ = _get_turso_creds_status(prefix)
-    return url, token
+def sb_delete_pdf(object_path):
+    url, key, bucket = _supabase_config()
+    if not url or not object_path:
+        return
+    safe_path = urllib.parse.quote(object_path.lstrip("/"), safe="/")
+    endpoint = f"{url}/storage/v1/object/{bucket}/{safe_path}"
+    req = urllib.request.Request(endpoint, headers=_sb_headers(key, content_type=None), method="DELETE")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp.read()
+    except Exception:
+        pass
 
 
 def get_db_backend_summary():
-    rt_url, rt_tok, rt_mode, rt_warn = _get_turso_creds_status("TURSO_ROUTING")
-    me_url, me_tok, me_mode, me_warn = _get_turso_creds_status("TURSO_ME")
-    rt_host = rt_url.split("/")[2] if rt_url and "://" in rt_url else "local"
-    me_host = me_url.split("/")[2] if me_url and "://" in me_url else "local"
+    sb_url, sb_key, sb_bucket = _supabase_config()
+    if sb_url and sb_key:
+        host = sb_url.split("/")[2] if "://" in sb_url else sb_url
+        return {
+            "routing_mode": "Supabase (PostgreSQL REST)",
+            "routing_host": host,
+            "routing_warn": None,
+            "me_mode": "Supabase (PostgreSQL REST)",
+            "me_host": f"{host} | Bucket: {sb_bucket}",
+            "me_warn": None,
+        }
+    raw_url = str(get_secret("SUPABASE_URL", "") or "").strip()
+    raw_key = str(get_secret("SUPABASE_KEY", "") or "").strip()
+    warn = None
+    if raw_url and not raw_key:
+        warn = "SUPABASE_KEY is missing in Secrets; falling back to local SQLite."
+    elif raw_key and not raw_url:
+        warn = "SUPABASE_URL is missing in Secrets; falling back to local SQLite."
     return {
-        "routing_mode": rt_mode,
-        "routing_host": rt_host,
-        "routing_warn": rt_warn,
-        "me_mode": me_mode,
-        "me_host": me_host,
-        "me_warn": me_warn,
+        "routing_mode": "Local SQLite (fallback)",
+        "routing_host": "local",
+        "routing_warn": warn,
+        "me_mode": "Local SQLite (fallback)",
+        "me_host": "local",
+        "me_warn": warn,
     }
 
 
 def get_me_db_conn():
-    t_url, t_tok = _get_turso_creds("TURSO_ME")
-    if t_url and t_tok:
-        return TursoHttpConnection(t_url, t_tok)
     conn = sqlite3.connect(MARKETING_EXEC_DB_FILE, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
@@ -533,6 +593,8 @@ def verify_me_password(plain_pwd, stored_hash):
 
 
 def init_marketing_exec_db():
+    if _supabase_enabled():
+        return
     conn = get_me_db_conn()
     try:
         conn.executescript(
@@ -565,6 +627,9 @@ def set_marketing_executive_password(exec_id, plain_pwd):
     init_marketing_exec_db()
     ts_now = get_ist_timestamp()
     pwd_hash = hash_me_password(pwd_str)
+    if _supabase_enabled():
+        sb_update("marketing_executives", f"id=eq.{int(exec_id)}", {"password_hash": pwd_hash, "updated_at": ts_now})
+        return
     conn = get_me_db_conn()
     try:
         conn.execute(
@@ -577,6 +642,11 @@ def set_marketing_executive_password(exec_id, plain_pwd):
 
 
 def load_marketing_executives(active_only=False):
+    if _supabase_enabled():
+        cols = "id,exec_name,designation,circle_office,password_hash,active,created_at,updated_at"
+        q = f"select={cols}&active=eq.1&order=exec_name.asc" if active_only else f"select={cols}&order=active.desc,exec_name.asc"
+        rows = sb_select("marketing_executives", q) or []
+        return pd.DataFrame(rows, columns=["id", "exec_name", "designation", "circle_office", "password_hash", "active", "created_at", "updated_at"])
     init_marketing_exec_db()
     conn = get_me_db_conn()
     try:
@@ -614,6 +684,24 @@ def upsert_marketing_executive(exec_name, designation, circle_office="IBC, Forei
     pwd_clean = str(password or "").strip()
     if pwd_clean and len(pwd_clean) < 4:
         raise ValueError("Password must be at least 4 characters long.")
+    if _supabase_enabled():
+        existing_rows = sb_select("marketing_executives", f"select=password_hash&exec_name=ilike.{urllib.parse.quote(clean_name)}") or []
+        existing_hash = str(existing_rows[0].get("password_hash") or "") if existing_rows else ""
+        final_hash = hash_me_password(pwd_clean) if pwd_clean else existing_hash
+        sb_upsert(
+            "marketing_executives",
+            [{
+                "exec_name": clean_name,
+                "designation": clean_desg,
+                "circle_office": clean_circ,
+                "password_hash": final_hash,
+                "active": act_val,
+                "created_at": ts_now,
+                "updated_at": ts_now,
+            }],
+            on_conflict="exec_name",
+        )
+        return
     conn = get_me_db_conn()
     try:
         existing = conn.execute(
@@ -643,6 +731,33 @@ def upsert_marketing_executive(exec_name, designation, circle_office="IBC, Forei
 def save_marketing_executives_bulk(df_me):
     init_marketing_exec_db()
     ts_now = get_ist_timestamp()
+    if _supabase_enabled():
+        existing_rows = sb_select("marketing_executives", "select=exec_name,password_hash") or []
+        existing_hashes = {str(r.get("exec_name", "")).strip().lower(): str(r.get("password_hash") or "") for r in existing_rows}
+        sb_delete("marketing_executives", "id=gt.0")
+        rows = []
+        seen = set()
+        for _, r in df_me.iterrows():
+            name = str(r.get("Executive Name", r.get("exec_name", "")) or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            desg = str(r.get("Designation", r.get("designation", "Marketing Executive")) or "").strip() or "Marketing Executive"
+            circ = str(r.get("Office / Circle", r.get("circle_office", "IBC, Foreign Post, Chennai")) or "").strip() or "IBC, Foreign Post, Chennai"
+            raw_act = r.get("Active", r.get("active", True))
+            act_val = 1 if (raw_act is True or str(raw_act).strip().lower() in ("1", "true", "yes")) else 0
+            rows.append({
+                "exec_name": name,
+                "designation": desg,
+                "circle_office": circ,
+                "password_hash": existing_hashes.get(name.lower(), ""),
+                "active": act_val,
+                "created_at": ts_now,
+                "updated_at": ts_now,
+            })
+        if rows:
+            sb_insert("marketing_executives", rows)
+        return
     conn = get_me_db_conn()
     try:
         existing_hashes = {
@@ -677,6 +792,9 @@ def save_marketing_executives_bulk(df_me):
 
 
 def delete_marketing_executive(exec_id):
+    if _supabase_enabled():
+        sb_delete("marketing_executives", f"id=eq.{int(exec_id)}")
+        return
     init_marketing_exec_db()
     conn = get_routing_db_conn() if False else get_me_db_conn()
     try:
@@ -687,9 +805,6 @@ def delete_marketing_executive(exec_id):
 
 
 def get_routing_db_conn():
-    t_url, t_tok = _get_turso_creds("TURSO_ROUTING")
-    if t_url and t_tok:
-        return TursoHttpConnection(t_url, t_tok)
     conn = sqlite3.connect(ROUTING_DB_FILE, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
@@ -698,6 +813,52 @@ def get_routing_db_conn():
 
 def init_routing_db(country_list):
     """Creates indexed SQLite tables (`routing_master` and `leg_sector_master`) and migrates legacy JSON files once."""
+    if _supabase_enabled():
+        # Seed leg_sector_master in Supabase if empty
+        try:
+            legs_existing = sb_select("leg_sector_master", "select=id&limit=1") or []
+            if not legs_existing:
+                sb_insert("leg_sector_master", [
+                    {
+                        "leg_type": str(r.get("Leg Type", "LEG 1")).strip() or "LEG 1",
+                        "route_code": str(r.get("Route Code", "") or "").strip(),
+                        "airline_name": str(r.get("Airline Name", "") or "").strip(),
+                        "flight_no": str(r.get("Flight No.", "") or "").strip(),
+                        "origin_hub": str(r.get("Origin Hub", "") or "").strip(),
+                        "gateway_hub": str(r.get("Transit / Gateway Hub", "") or "").strip(),
+                        "sector_label": str(r.get("Sector Label", "") or "").strip(),
+                    }
+                    for r in DEFAULT_LEG_MASTER
+                    if str(r.get("Sector Label", "") or "").strip()
+                ])
+        except Exception:
+            pass
+        # Seed missing countries into routing_master in Supabase
+        try:
+            existing_rows = sb_select("routing_master", "select=destination") or []
+            existing_dests = {r.get("destination") for r in existing_rows}
+            missing = [c for c in country_list if c not in existing_dests]
+            if missing:
+                ts_init = get_ist_timestamp()
+                sb_upsert("routing_master", [
+                    {
+                        "destination": c,
+                        "connectivity_type": "Transit via Other Country",
+                        "direct_mode": "—",
+                        "routing_classification": "Via Foreign Transit Hub (LEG 1 + LEG 2)",
+                        "transit_country": "—",
+                        "transit_type": "Closed Transit",
+                        "suspension_type": "—",
+                        "leg1_sector": "",
+                        "leg2_sector": "",
+                        "remarks": "",
+                        "updated_at": ts_init,
+                    }
+                    for c in missing
+                ], on_conflict="destination")
+        except Exception:
+            pass
+        return
     conn = get_routing_db_conn()
     try:
         conn.executescript(
@@ -926,7 +1087,14 @@ def init_routing_db(country_list):
 
 
 def get_all_destinations_list(excel_countries):
-    """Combines Excel master country list with any Super user-added destinations in SQLite."""
+    """Combines Excel master country list with any Super user-added destinations in Supabase/SQLite."""
+    if _supabase_enabled():
+        try:
+            db_custom = [r["destination"] for r in (sb_select("custom_destinations", "select=destination") or [])]
+            db_routing = [r["destination"] for r in (sb_select("routing_master", "select=destination") or [])]
+        except Exception:
+            db_custom, db_routing = [], []
+        return sorted([c for c in (set(excel_countries) | set(db_custom) | set(db_routing)) if str(c).strip()])
     conn = get_routing_db_conn()
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS custom_destinations (destination TEXT PRIMARY KEY, created_at TEXT DEFAULT '')")
@@ -1079,6 +1247,20 @@ def add_new_destination_to_system(
 
 
 def load_leg_master():
+    if _supabase_enabled():
+        rows = sb_select("leg_sector_master", "select=leg_type,route_code,airline_name,flight_no,origin_hub,gateway_hub,sector_label&order=leg_type.asc,id.asc") or []
+        return pd.DataFrame([
+            {
+                "Leg Type": r.get("leg_type", "LEG 1"),
+                "Route Code": r.get("route_code", ""),
+                "Airline Name": r.get("airline_name", ""),
+                "Flight No.": r.get("flight_no", ""),
+                "Origin Hub": r.get("origin_hub", ""),
+                "Transit / Gateway Hub": r.get("gateway_hub", ""),
+                "Sector Label": r.get("sector_label", ""),
+            }
+            for r in rows
+        ], columns=["Leg Type", "Route Code", "Airline Name", "Flight No.", "Origin Hub", "Transit / Gateway Hub", "Sector Label"])
     conn = get_routing_db_conn()
     try:
         df = pd.read_sql_query(
@@ -1118,6 +1300,22 @@ def save_leg_master(df_legs):
             str(r.get("Transit / Gateway Hub", "") or "").strip(),
             str(r.get("Sector Label", "") or "").strip(),
         ))
+    if _supabase_enabled():
+        sb_delete("leg_sector_master", "id=gt.0")
+        if records:
+            sb_insert("leg_sector_master", [
+                {
+                    "leg_type": rec[0],
+                    "route_code": rec[1],
+                    "airline_name": rec[2],
+                    "flight_no": rec[3],
+                    "origin_hub": rec[4],
+                    "gateway_hub": rec[5],
+                    "sector_label": rec[6],
+                }
+                for rec in records
+            ])
+        return
     conn = get_routing_db_conn()
     try:
         conn.execute("DELETE FROM leg_sector_master")
@@ -1134,7 +1332,32 @@ def save_leg_master(df_legs):
 
 
 def load_routing_data(country_list):
-    """Real-time indexed SQLite lookup for destination airline routing records."""
+    """Real-time lookup for destination airline routing records (Supabase or SQLite)."""
+    if _supabase_enabled():
+        rows = sb_select("routing_master", "select=destination,connectivity_type,direct_mode,routing_classification,transit_country,transit_type,suspension_type,leg1_sector,leg2_sector,remarks,updated_at&order=destination.asc") or []
+        df = pd.DataFrame([
+            {
+                "Destination": r.get("destination", ""),
+                "Connectivity Type": r.get("connectivity_type", "Transit via Other Country"),
+                "Direct / Ramp Option": r.get("direct_mode", "—"),
+                "Routing Classification": r.get("routing_classification", ""),
+                "Transit Country": r.get("transit_country", "—"),
+                "Transit Type": r.get("transit_type", "—"),
+                "Suspension Type": r.get("suspension_type", "—"),
+                "LEG 1 Airline & Sector": r.get("leg1_sector", ""),
+                "LEG 2 Airline & Sector": r.get("leg2_sector", ""),
+                "Remarks": r.get("remarks", ""),
+                "Last Updated": r.get("updated_at") or "—",
+            }
+            for r in rows
+        ], columns=[
+            "Destination", "Connectivity Type", "Direct / Ramp Option", "Routing Classification",
+            "Transit Country", "Transit Type", "Suspension Type", "LEG 1 Airline & Sector",
+            "LEG 2 Airline & Sector", "Remarks", "Last Updated",
+        ])
+        if country_list and not df.empty:
+            df = df[df["Destination"].isin(country_list)].reset_index(drop=True)
+        return df
     conn = get_routing_db_conn()
     try:
         df = pd.read_sql_query(
@@ -1200,6 +1423,24 @@ def save_routing_data(df_routing):
         remarks = str(row.get("Remarks", "") or "").strip()
         rows_to_upsert.append((dest, conn_type, dir_mode, eff_route, t_country, t_mode, susp_type, leg1, leg2, remarks, ts_now))
 
+    if _supabase_enabled():
+        sb_upsert("routing_master", [
+            {
+                "destination": t[0],
+                "connectivity_type": t[1],
+                "direct_mode": t[2],
+                "routing_classification": t[3],
+                "transit_country": t[4],
+                "transit_type": t[5],
+                "suspension_type": t[6],
+                "leg1_sector": t[7],
+                "leg2_sector": t[8],
+                "remarks": t[9],
+                "updated_at": t[10],
+            }
+            for t in rows_to_upsert
+        ], on_conflict="destination")
+        return
     conn = get_routing_db_conn()
     try:
         conn.executemany(
@@ -1568,16 +1809,30 @@ def _format_file_size_label(file_path):
 
 
 def save_om_notification_pdf(order_date_str, subject_str, category_str, uploaded_pdf_file, uploaded_by="Super user"):
-    """Stores an uploaded O.M. or Circular PDF file on disk and records its metadata in SQLite."""
-    os.makedirs(OM_UPLOAD_DIR, exist_ok=True)
+    """Stores an uploaded O.M. or Circular PDF in Supabase Storage (or local disk) and records metadata."""
     ts_now = get_ist_timestamp()
     safe_orig = re.sub(r"[^A-Za-z0-9._-]+", "_", uploaded_pdf_file.name)
     stamp = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y%m%d_%H%M%S")
     stored_name = f"{stamp}_{safe_orig}"
-    stored_path = os.path.join(OM_UPLOAD_DIR, stored_name)
+    pdf_bytes = uploaded_pdf_file.getvalue()
 
+    if _supabase_enabled():
+        sb_upload_pdf(stored_name, pdf_bytes)
+        sb_insert("om_notifications", [{
+            "order_date": str(order_date_str).strip(),
+            "subject": str(subject_str).strip(),
+            "category": str(category_str).strip() or "Office Memorandum (O.M.)",
+            "file_name": uploaded_pdf_file.name,
+            "file_path": stored_name,
+            "uploaded_by": uploaded_by,
+            "uploaded_at": ts_now,
+        }])
+        return
+
+    os.makedirs(OM_UPLOAD_DIR, exist_ok=True)
+    stored_path = os.path.join(OM_UPLOAD_DIR, stored_name)
     with open(stored_path, "wb") as f_out:
-        f_out.write(uploaded_pdf_file.getvalue())
+        f_out.write(pdf_bytes)
 
     conn = get_routing_db_conn()
     try:
@@ -1621,11 +1876,51 @@ def _parse_om_upload_ts(val):
     return datetime.min
 
 
+def _read_om_pdf_bytes(fpath):
+    if _supabase_enabled() and fpath and not os.path.exists(fpath):
+        return sb_download_pdf(fpath)
+    if fpath and os.path.exists(fpath):
+        with open(fpath, "rb") as pf:
+            return pf.read()
+    if _supabase_enabled() and fpath:
+        return sb_download_pdf(fpath)
+    return None
+
+
 def load_om_notifications(sort_mode="order_and_upload_desc"):
     """
     Returns all uploaded O.M. & Circular notifications.
     Default `order_and_upload_desc` orders by Order Release Date (newest first) AND Upload Date/Time (newest first).
     """
+    if _supabase_enabled():
+        rows = sb_select("om_notifications", "select=id,order_date,category,subject,file_name,file_path,uploaded_by,uploaded_at") or []
+        if not rows:
+            return pd.DataFrame(columns=["ID", "Date of Order Released", "Document Type", "Subject", "File Name", "File Path", "Uploaded By", "Uploaded On"])
+        df = pd.DataFrame([
+            {
+                "ID": r.get("id"),
+                "Date of Order Released": r.get("order_date", ""),
+                "Document Type": r.get("category", "Office Memorandum (O.M.)"),
+                "Subject": r.get("subject", ""),
+                "File Name": r.get("file_name", ""),
+                "File Path": r.get("file_path", ""),
+                "Uploaded By": r.get("uploaded_by", "Super user"),
+                "Uploaded On": r.get("uploaded_at", ""),
+            }
+            for r in rows
+        ])
+        df["_order_dt"] = df["Date of Order Released"].apply(_parse_om_order_date)
+        df["_upload_dt"] = df["Uploaded On"].apply(_parse_om_upload_ts)
+        df["_size_lbl"] = "PDF"
+        if sort_mode == "order_date_asc":
+            df = df.sort_values(by=["_order_dt", "_upload_dt", "ID"], ascending=[True, True, True])
+        elif sort_mode == "upload_date_desc":
+            df = df.sort_values(by=["_upload_dt", "_order_dt", "ID"], ascending=[False, False, False])
+        elif sort_mode == "title_asc":
+            df = df.sort_values(by=["Subject", "_order_dt"], ascending=[True, False])
+        else:
+            df = df.sort_values(by=["_order_dt", "_upload_dt", "ID"], ascending=[False, False, False])
+        return df.reset_index(drop=True)
     conn = get_routing_db_conn()
     try:
         df = pd.read_sql_query(
@@ -1667,6 +1962,12 @@ def load_om_notifications(sort_mode="order_and_upload_desc"):
 
 def delete_om_notification(om_id):
     """Deletes an O.M. / Circular record and its stored PDF file."""
+    if _supabase_enabled():
+        rows = sb_select("om_notifications", f"select=file_path&id=eq.{int(om_id)}") or []
+        if rows and rows[0].get("file_path"):
+            sb_delete_pdf(rows[0]["file_path"])
+        sb_delete("om_notifications", f"id=eq.{int(om_id)}")
+        return
     conn = get_routing_db_conn()
     try:
         row = conn.execute("SELECT file_path FROM om_notifications WHERE id = ?", (int(om_id),)).fetchone()
@@ -1744,9 +2045,8 @@ def popup_view_om_pdf(doc_type, order_dt, up_on, subj, fname, fpath):
         f'</div>',
         unsafe_allow_html=True,
     )
-    if os.path.exists(fpath):
-        with open(fpath, "rb") as pf:
-            pdf_bytes = pf.read()
+    pdf_bytes = _read_om_pdf_bytes(fpath)
+    if pdf_bytes is not None:
         d_col, c_col = st.columns([1.2, 1.0])
         with d_col:
             st.download_button(
@@ -1914,9 +2214,8 @@ def render_om_notifications_card(allow_delete=False, key_prefix="om_view"):
                 )
 
             with c_act:
-                if os.path.exists(fpath):
-                    with open(fpath, "rb") as pf:
-                        pdf_data = pf.read()
+                pdf_data = _read_om_pdf_bytes(fpath)
+                if pdf_data is not None:
 
                     om_wa_msg = "\n".join([
                         f"*INDIA POST — {doc_type}*",
@@ -2026,9 +2325,8 @@ def render_latest_om_banner(key_prefix="calc_latest_om"):
             unsafe_allow_html=True,
         )
     with b_col2:
-        if os.path.exists(fpath):
-            with open(fpath, "rb") as pf:
-                pdf_bytes = pf.read()
+        pdf_bytes = _read_om_pdf_bytes(fpath)
+        if pdf_bytes is not None:
             st.download_button(
                 label="📥 Download PDF",
                 data=pdf_bytes,
@@ -2283,6 +2581,40 @@ def save_airline_handover_batch(handover_date_str, source_filename, parsed_df, u
     total_bags = int(len(parsed_df))
     total_wt = round(float(parsed_df["Weight (Kgs)"].sum()), 2)
 
+    if _supabase_enabled():
+        sb_delete("airline_handover_items", f"handover_date=eq.{urllib.parse.quote(handover_date_str)}")
+        sb_upsert("airline_handover_logs", [{
+            "handover_date": handover_date_str,
+            "handover_iso_date": iso_dt,
+            "source_filename": source_filename,
+            "total_bags": total_bags,
+            "total_weight_kg": total_wt,
+            "uploaded_by": uploaded_by,
+            "uploaded_at": ts_now,
+        }], on_conflict="handover_date")
+        sb_insert("airline_handover_items", [
+            {
+                "handover_date": handover_date_str,
+                "handover_iso_date": iso_dt,
+                "flight_route": str(r["Flight Route"]),
+                "airline_name": str(r["Airline Name"]),
+                "receptacle_id": str(r["Receptacle ID"]),
+                "ibc_branch": str(r["IBC Branch"]),
+                "mail_category": str(r["Mail Category"]),
+                "impc_code": str(r["IMPC Code"]),
+                "mail_subclass": str(r["Mail/Sub Class"]),
+                "despatch_no": str(r["Despatch No."]),
+                "receptacle_no": str(r["Receptacle No."]),
+                "weight_kg": float(r["Weight (Kgs)"]),
+                "country_iso": str(r["Country ISO"]),
+                "destination_name": str(r["Destination"]),
+                "configured_pathway": str(r["Configured Routing Plan"]),
+                "configured_leg1": str(r["Configured LEG 1"]),
+                "configured_leg2": str(r["Configured LEG 2"]),
+            }
+            for _, r in parsed_df.iterrows()
+        ])
+        return
     conn = get_routing_db_conn()
     try:
         conn.execute("DELETE FROM airline_handover_items WHERE handover_date = ?", (handover_date_str,))
@@ -2338,6 +2670,20 @@ def save_airline_handover_batch(handover_date_str, source_filename, parsed_df, u
 
 
 def load_airline_handover_logs():
+    if _supabase_enabled():
+        rows = sb_select("airline_handover_logs", "select=handover_date,handover_iso_date,source_filename,total_bags,total_weight_kg,uploaded_by,uploaded_at&order=handover_iso_date.desc,uploaded_at.desc") or []
+        return pd.DataFrame([
+            {
+                "Handover Date": r.get("handover_date", ""),
+                "ISO Date": r.get("handover_iso_date", ""),
+                "Excel File": r.get("source_filename", ""),
+                "Total Bags": r.get("total_bags", 0),
+                "Total Weight (Kgs)": r.get("total_weight_kg", 0.0),
+                "Uploaded By": r.get("uploaded_by", ""),
+                "Uploaded At": r.get("uploaded_at", ""),
+            }
+            for r in rows
+        ], columns=["Handover Date", "ISO Date", "Excel File", "Total Bags", "Total Weight (Kgs)", "Uploaded By", "Uploaded At"])
     conn = get_routing_db_conn()
     try:
         return pd.read_sql_query(
@@ -2360,7 +2706,37 @@ def load_airline_handover_logs():
 
 
 def load_airline_handover_items_by_range(start_iso=None, end_iso=None):
-    """Fetches stored Closing Scan bag records from SQLite filtered by ISO date range (inclusive)."""
+    """Fetches stored Closing Scan bag records filtered by ISO date range (inclusive)."""
+    if _supabase_enabled():
+        q = "select=handover_date,handover_iso_date,airline_name,flight_route,destination_name,country_iso,mail_category,ibc_branch,mail_subclass,despatch_no,receptacle_no,receptacle_id,weight_kg,configured_pathway,configured_leg1,configured_leg2&order=handover_iso_date.asc,id.asc"
+        if start_iso and end_iso:
+            q += f"&handover_iso_date=gte.{start_iso}&handover_iso_date=lte.{end_iso}"
+        rows = sb_select("airline_handover_items", q) or []
+        return pd.DataFrame([
+            {
+                "Handover Date": r.get("handover_date", ""),
+                "ISO Date": r.get("handover_iso_date", ""),
+                "Airline Name": r.get("airline_name", ""),
+                "Flight Route": r.get("flight_route", ""),
+                "Destination": r.get("destination_name", ""),
+                "ISO": r.get("country_iso", ""),
+                "Mail Category": r.get("mail_category", ""),
+                "Branch": r.get("ibc_branch", ""),
+                "Sub-Class": r.get("mail_subclass", ""),
+                "Despatch No.": r.get("despatch_no", ""),
+                "Bag No.": r.get("receptacle_no", ""),
+                "Receptacle ID": r.get("receptacle_id", ""),
+                "Weight (Kgs)": r.get("weight_kg", 0.0),
+                "Configured Routing Plan": r.get("configured_pathway", ""),
+                "Configured LEG 1": r.get("configured_leg1", ""),
+                "Configured LEG 2": r.get("configured_leg2", ""),
+            }
+            for r in rows
+        ], columns=[
+            "Handover Date", "ISO Date", "Airline Name", "Flight Route", "Destination", "ISO",
+            "Mail Category", "Branch", "Sub-Class", "Despatch No.", "Bag No.", "Receptacle ID",
+            "Weight (Kgs)", "Configured Routing Plan", "Configured LEG 1", "Configured LEG 2",
+        ])
     conn = get_routing_db_conn()
     try:
         if start_iso and end_iso:
@@ -2419,6 +2795,11 @@ def load_airline_handover_items_by_range(start_iso=None, end_iso=None):
 
 
 def delete_airline_handover_date(handover_date_str):
+    if _supabase_enabled():
+        q = f"handover_date=eq.{urllib.parse.quote(handover_date_str)}"
+        sb_delete("airline_handover_items", q)
+        sb_delete("airline_handover_logs", q)
+        return
     conn = get_routing_db_conn()
     try:
         conn.execute("DELETE FROM airline_handover_items WHERE handover_date = ?", (handover_date_str,))

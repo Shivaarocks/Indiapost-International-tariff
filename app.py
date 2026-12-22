@@ -370,10 +370,14 @@ import urllib.request
 import urllib.error
 
 
+def _clean_ctrl(val):
+    return "".join(ch for ch in str(val or "") if ord(ch) >= 32 and ord(ch) != 127)
+
+
 def _supabase_config():
-    url = str(get_secret("SUPABASE_URL", "") or "").strip().rstrip("/")
-    key = str(get_secret("SUPABASE_KEY", "") or "").strip()
-    bucket = str(get_secret("SUPABASE_OM_BUCKET", "om-pdfs") or "om-pdfs").strip()
+    url = _clean_ctrl(get_secret("SUPABASE_URL", "")).strip().rstrip("/")
+    key = _clean_ctrl(get_secret("SUPABASE_KEY", "")).strip()
+    bucket = _clean_ctrl(get_secret("SUPABASE_OM_BUCKET", "om-pdfs")).strip() or "om-pdfs"
     if url and key:
         return url, key, bucket
     return None, None, bucket
@@ -497,12 +501,17 @@ def sb_delete(table, filter_query):
         raise RuntimeError(f"Supabase DELETE {table} HTTP {e.code}: {err_body}") from e
 
 
+def _storage_object_url(url, bucket, object_path):
+    safe_bucket = urllib.parse.quote(_clean_ctrl(bucket).strip(), safe="")
+    safe_path = urllib.parse.quote(_clean_ctrl(object_path).lstrip("/"), safe="/")
+    return f"{url}/storage/v1/object/{safe_bucket}/{safe_path}"
+
+
 def sb_upload_pdf(object_path, pdf_bytes):
     url, key, bucket = _supabase_config()
     if not url:
         return False
-    safe_path = urllib.parse.quote(object_path.lstrip("/"), safe="/")
-    endpoint = f"{url}/storage/v1/object/{bucket}/{safe_path}"
+    endpoint = _storage_object_url(url, bucket, object_path)
     hdrs = _sb_headers(key, content_type="application/pdf")
     hdrs["x-upsert"] = "true"
     req = urllib.request.Request(endpoint, data=pdf_bytes, headers=hdrs, method="POST")
@@ -519,8 +528,7 @@ def sb_download_pdf(object_path):
     url, key, bucket = _supabase_config()
     if not url or not object_path:
         return None
-    safe_path = urllib.parse.quote(object_path.lstrip("/"), safe="/")
-    endpoint = f"{url}/storage/v1/object/{bucket}/{safe_path}"
+    endpoint = _storage_object_url(url, bucket, object_path)
     req = urllib.request.Request(endpoint, headers=_sb_headers(key, content_type=None), method="GET")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -533,8 +541,7 @@ def sb_delete_pdf(object_path):
     url, key, bucket = _supabase_config()
     if not url or not object_path:
         return
-    safe_path = urllib.parse.quote(object_path.lstrip("/"), safe="/")
-    endpoint = f"{url}/storage/v1/object/{bucket}/{safe_path}"
+    endpoint = _storage_object_url(url, bucket, object_path)
     req = urllib.request.Request(endpoint, headers=_sb_headers(key, content_type=None), method="DELETE")
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:

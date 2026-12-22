@@ -206,7 +206,41 @@ ROLE_PASSWORDS = {
 }
 
 
+def _ensure_ipgx_fuel_table(conn):
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ipgx_fuel_config (
+            id INTEGER PRIMARY KEY,
+            fuel_pct REAL NOT NULL DEFAULT 0.0,
+            updated_at TEXT DEFAULT ''
+        )
+        """
+    )
+    conn.commit()
+
+
 def get_ipgx_fuel():
+    # 1. Try persistent DB (Turso or SQLite) first
+    try:
+        conn = get_routing_db_conn()
+        try:
+            _ensure_ipgx_fuel_table(conn)
+            row = conn.execute("SELECT fuel_pct FROM ipgx_fuel_config WHERE id = 1").fetchone()
+            if row is not None and row[0] is not None:
+                val = float(row[0])
+                # Mirror to local JSON cache for fast reads
+                try:
+                    with open(IPGX_CONFIG_FILE, "w", encoding="utf-8") as f:
+                        json.dump({"fuel_pct": val}, f)
+                except Exception:
+                    pass
+                return val
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+    # 2. Fallback to local JSON file
     if os.path.exists(IPGX_CONFIG_FILE):
         try:
             with open(IPGX_CONFIG_FILE, "r", encoding="utf-8") as f:
@@ -217,8 +251,32 @@ def get_ipgx_fuel():
 
 
 def set_ipgx_fuel(val):
-    with open(IPGX_CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump({"fuel_pct": float(val)}, f)
+    fval = float(val)
+    ts_now = get_ist_timestamp()
+    # Mirror to local JSON cache
+    try:
+        with open(IPGX_CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump({"fuel_pct": fval}, f)
+    except Exception:
+        pass
+    # Persist to DB (Turso or SQLite)
+    conn = get_routing_db_conn()
+    try:
+        _ensure_ipgx_fuel_table(conn)
+        conn.execute(
+            """
+            INSERT INTO ipgx_fuel_config (id, fuel_pct, updated_at)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                fuel_pct = excluded.fuel_pct,
+                updated_at = excluded.updated_at
+            """,
+            (fval, ts_now),
+        )
+        _ensure_ipgx_fuel_table(conn)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # =========================================================

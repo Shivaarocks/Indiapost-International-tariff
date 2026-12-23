@@ -4415,8 +4415,95 @@ def render_footer():
     )
 
 
-if "authenticated_role" not in st.session_state:
+import hmac
+import time
+
+SESSION_TTL_SECONDS = 3600  # 1 hour
+
+
+def _session_secret() -> str:
+    secret = str(get_secret("SESSION_SIGNING_SECRET", "") or "").strip()
+    if secret:
+        return secret
+    fallback_seed = f"{get_secret('ADMIN_PASSWORD', 'indiapost123')}|chennaifpo-session"
+    return hashlib.sha256(fallback_seed.encode("utf-8")).hexdigest()
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64url_decode(text: str) -> bytes:
+    padded = text + "=" * ((4 - len(text) % 4) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def create_session_token(role: str, me_name: str = "", me_designation: str = "", me_is_guest: bool = False) -> str:
+    payload = {
+        "role": role,
+        "me_name": me_name,
+        "me_designation": me_designation,
+        "me_is_guest": bool(me_is_guest),
+        "exp": int(time.time()) + SESSION_TTL_SECONDS,
+    }
+    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = hmac.new(_session_secret().encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    return f"{payload_b64}.{_b64url_encode(sig)}"
+
+
+def verify_session_token(token: str):
+    if not token or "." not in token:
+        return None
+    try:
+        payload_b64, sig_b64 = token.split(".", 1)
+        expected_sig = hmac.new(_session_secret().encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
+        actual_sig = _b64url_decode(sig_b64)
+        if not hmac.compare_digest(expected_sig, actual_sig):
+            return None
+        data = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        if int(data.get("exp", 0)) <= int(time.time()):
+            return None
+        if data.get("role") not in ["Marketing Executive", "Booking Counter PA", "FPO User", "Super user"]:
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def persist_login_session(role: str, me_name: str = "", me_designation: str = "", me_is_guest: bool = False):
+    st.session_state.authenticated_role = role
+    st.session_state.me_name = me_name
+    st.session_state.me_designation = me_designation
+    st.session_state.me_is_guest = me_is_guest
+    try:
+        st.query_params["s"] = create_session_token(role, me_name, me_designation, me_is_guest)
+    except Exception:
+        pass
+
+
+def clear_login_session():
     st.session_state.authenticated_role = None
+    st.session_state.last_alerted_country = None
+    try:
+        if "s" in st.query_params:
+            del st.query_params["s"]
+    except Exception:
+        pass
+
+
+if "authenticated_role" not in st.session_state:
+    restored = None
+    try:
+        restored = verify_session_token(st.query_params.get("s", ""))
+    except Exception:
+        restored = None
+    if restored:
+        st.session_state.authenticated_role = restored["role"]
+        st.session_state.me_name = restored.get("me_name", "")
+        st.session_state.me_designation = restored.get("me_designation", "")
+        st.session_state.me_is_guest = bool(restored.get("me_is_guest", False))
+    else:
+        st.session_state.authenticated_role = None
 
 if st.session_state.authenticated_role not in ["Marketing Executive", "Booking Counter PA", "FPO User", "Super user"]:
     _, login_col, _ = st.columns([1.1, 1.5, 1.1])
@@ -4453,10 +4540,7 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
             if me_mode == "Guest Login":
                 st.info("Guest tariff lookup mode — read-only access with Guest sender label.")
                 if st.button("Enter as Guest →", use_container_width=True):
-                    st.session_state.me_name = "Guest"
-                    st.session_state.me_designation = "Guest"
-                    st.session_state.me_is_guest = True
-                    st.session_state.authenticated_role = "Marketing Executive"
+                    persist_login_session("Marketing Executive", "Guest", "Guest", True)
                     st.session_state.last_alerted_country = None
                     st.rerun()
             else:
@@ -4476,17 +4560,14 @@ if st.session_state.authenticated_role not in ["Marketing Executive", "Booking C
                         elif not verify_me_password(me_pwd, sel_hash):
                             st.error("Incorrect password for this Marketing Executive.")
                         else:
-                            st.session_state.me_name = sel_exec
-                            st.session_state.me_designation = sel_desg
-                            st.session_state.me_is_guest = False
-                            st.session_state.authenticated_role = "Marketing Executive"
+                            persist_login_session("Marketing Executive", sel_exec, sel_desg, False)
                             st.session_state.last_alerted_country = None
                             st.rerun()
         else:
             pwd_input = st.text_input(f"Enter {selected_type} Password", type="password", placeholder="Enter password")
             if st.button(f"Login as {selected_type} →", use_container_width=True):
                 if pwd_input == ROLE_PASSWORDS[selected_type]:
-                    st.session_state.authenticated_role = selected_type
+                    persist_login_session(selected_type)
                     st.session_state.last_alerted_country = None
                     st.rerun()
                 else:
@@ -5464,8 +5545,7 @@ with bl:
     )
 with br:
     if st.button("🚪 Switch User / Logout", use_container_width=True):
-        st.session_state.authenticated_role = None
-        st.session_state.last_alerted_country = None
+        clear_login_session()
         st.rerun()
 
 if is_cust:

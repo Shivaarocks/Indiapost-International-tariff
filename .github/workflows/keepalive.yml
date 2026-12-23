@@ -1,0 +1,18 @@
+name: Keep Streamlit App Warm
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping chennaifpo.streamlit.app
+        run: |
+          body=$(curl -sS -w "\n%{http_code}" --max-time 25 "https://chennaifpo.streamlit.app/")
+          status=$(printf "%s" "$body" | tail -n1)
+          echo "HTTP status: $status"
+          test "$status" -ge 200 -a "$status" -lt 500

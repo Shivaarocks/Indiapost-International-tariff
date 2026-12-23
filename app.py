@@ -1319,18 +1319,19 @@ def save_leg_master(df_legs):
     if _supabase_enabled():
         sb_delete("leg_sector_master", "id=gt.0")
         if records:
-            sb_insert("leg_sector_master", [
+            payload_legs = [
                 {
-                    "leg_type": rec[0],
-                    "route_code": rec[1],
-                    "airline_name": rec[2],
-                    "flight_no": rec[3],
-                    "origin_hub": rec[4],
-                    "gateway_hub": rec[5],
-                    "sector_label": rec[6],
+                    "leg_type": _clean_ctrl(rec[0]).strip(),
+                    "route_code": _clean_ctrl(rec[1]).strip(),
+                    "airline_name": _clean_ctrl(rec[2]).strip(),
+                    "flight_no": _clean_ctrl(rec[3]).strip(),
+                    "origin_hub": _clean_ctrl(rec[4]).strip(),
+                    "gateway_hub": _clean_ctrl(rec[5]).strip(),
+                    "sector_label": _clean_ctrl(rec[6]).strip(),
                 }
                 for rec in records
-            ])
+            ]
+            sb_insert("leg_sector_master", payload_legs)
         return
     conn = get_routing_db_conn()
     try:
@@ -1440,22 +1441,23 @@ def save_routing_data(df_routing):
         rows_to_upsert.append((dest, conn_type, dir_mode, eff_route, t_country, t_mode, susp_type, leg1, leg2, remarks, ts_now))
 
     if _supabase_enabled():
-        sb_upsert("routing_master", [
+        payload_rows = [
             {
-                "destination": t[0],
-                "connectivity_type": t[1],
-                "direct_mode": t[2],
-                "routing_classification": t[3],
-                "transit_country": t[4],
-                "transit_type": t[5],
-                "suspension_type": t[6],
-                "leg1_sector": t[7],
-                "leg2_sector": t[8],
-                "remarks": t[9],
-                "updated_at": t[10],
+                "destination": _clean_ctrl(t[0]).strip(),
+                "connectivity_type": _clean_ctrl(t[1]).strip(),
+                "direct_mode": _clean_ctrl(t[2]).strip(),
+                "routing_classification": _clean_ctrl(t[3]).strip(),
+                "transit_country": _clean_ctrl(t[4]).strip(),
+                "transit_type": _clean_ctrl(t[5]).strip(),
+                "suspension_type": _clean_ctrl(t[6]).strip(),
+                "leg1_sector": _clean_ctrl(t[7]).strip(),
+                "leg2_sector": _clean_ctrl(t[8]).strip(),
+                "remarks": _clean_ctrl(t[9]).strip(),
+                "updated_at": _clean_ctrl(t[10]).strip(),
             }
             for t in rows_to_upsert
-        ], on_conflict="destination")
+        ]
+        sb_upsert("routing_master", payload_rows, on_conflict="destination")
         return
     conn = get_routing_db_conn()
     try:
@@ -4075,6 +4077,18 @@ def parse_and_apply_routing_upload(uploaded_file, current_routing_df, country_li
         raise ValueError("Uploaded Excel must contain 'Destination' and 'Connectivity Type' columns.")
 
     valid_countries_map = {c.strip().upper(): c for c in country_list}
+    alias_map = {
+        "USA": "United States of America",
+        "UNITED STATES": "United States of America",
+        "UK": "United Kingdom",
+        "GREAT BRITAIN": "United Kingdom",
+        "UAE": "United Arab Emirates",
+        "SOUTH KOREA": "Korea (Rep.)",
+        "RUSSIA": "Russian Federation",
+    }
+    for k_al, v_dest in alias_map.items():
+        if v_dest in country_list and k_al not in valid_countries_map:
+            valid_countries_map[k_al] = v_dest
     tc_master_map = dict(valid_countries_map)
     if "Transit_Country_Master" in xl.sheet_names:
         raw_tc_prev = pd.read_excel(xl, sheet_name="Transit_Country_Master", header=None, nrows=8)
@@ -6117,10 +6131,12 @@ if is_sup:
                 "Transit / Gateway Hub": st.column_config.TextColumn("Transit / Gateway Hub"),
                 "Sector Label": st.column_config.TextColumn("Sector Label (Displayed in Routing)", required=True),
             },
-            key="sup_leg_master_editor",
+            key=f"sup_leg_master_editor_{st.session_state.get('leg_master_nonce', 0)}",
         )
         if st.button("💾 Save LEG 1 & LEG 2 Master Data", key="save_leg_master_btn"):
             save_leg_master(edited_leg_master)
+            st.cache_data.clear()
+            st.session_state["leg_master_nonce"] = int(st.session_state.get("leg_master_nonce", 0)) + 1
             valid_leg_cnt = len(edited_leg_master.dropna(subset=["Sector Label"]))
             st.session_state["sup_routing_confirm_msg"] = (
                 f"LEG 1 & LEG 2 Master Data updated ({valid_leg_cnt} sector records saved to database)."
@@ -6401,11 +6417,12 @@ if is_sup:
                     use_container_width=True,
                     key="dl_routing_tpl_btn",
                 )
+            upload_nonce = int(st.session_state.get("routing_upload_nonce", 0))
             with t_col2:
                 uploaded_route_xlsx = st.file_uploader(
                     "Upload Updated Routing Excel (.xlsx)",
                     type=["xlsx"],
-                    key="upload_routing_xlsx_widget",
+                    key=f"upload_routing_xlsx_widget_{upload_nonce}",
                 )
 
             if uploaded_route_xlsx is not None:
@@ -6416,7 +6433,9 @@ if is_sup:
                         )
                         save_routing_data(new_routing_df)
                         st.cache_data.clear()
-                        st.session_state.pop("sup_bulk_route_editor", None)
+                        st.session_state["routing_upload_nonce"] = upload_nonce + 1
+                        for k_ed in [k for k in list(st.session_state.keys()) if k.startswith("sup_bulk_route_editor")]:
+                            st.session_state.pop(k_ed, None)
                         st.session_state["fpo_routing_export_ready"] = False
                         st.session_state["sup_routing_export_ready"] = False
                         if changed_dests:
@@ -6428,7 +6447,7 @@ if is_sup:
                         if leg_upd_flag:
                             msg += " LEG 1 & LEG 2 Master Data also updated."
                         if skip_list:
-                            msg += f" Skipped unrecognized: {', '.join(skip_list[:10])}."
+                            msg += f" Skipped unrecognized ({len(skip_list)}): {', '.join(skip_list[:10])}."
                         st.session_state["sup_routing_confirm_msg"] = msg
                         st.rerun()
                     except Exception as ex:
@@ -6451,7 +6470,7 @@ if is_sup:
                     "Transit Type": st.column_config.SelectboxColumn("Transit Type", options=["Closed Transit", "Open Transit", "—"], required=True),
                     "Suspension Type": st.column_config.SelectboxColumn("Suspension Type", options=["Temporary Suspension", "No Service Available", "—"], required=True),
                 },
-                key="sup_bulk_route_editor",
+                key=f"sup_bulk_route_editor_{st.session_state.get('routing_upload_nonce', 0)}",
             )
             if st.button("💾 Save Bulk Routing Changes", key="save_bulk_route_btn"):
                 full_r = routing_df_sup.copy()
